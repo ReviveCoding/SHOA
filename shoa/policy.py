@@ -1,8 +1,8 @@
-"""Training weights, development-only routing, and final classification.
+"""Sample weighting, path selection and classification.
 
-The development grid and the asymmetric objective match v1.15. The gain and
-harm scores were trained with positive labels weighted threefold. Treat them
-as scores for this policy, not as calibrated probabilities.
+Fit the selection rule on development data. The training loss triples the
+weight of positive correction and regression labels, so the rule uses
+uncalibrated scores.
 """
 
 import numpy as np
@@ -21,14 +21,14 @@ GRID = [
 
 
 def unpack(out, C):
-    """Extract the three paths and four recovery/harm scores from Adapter.outputs."""
+    """Extract path logits and the four correction and regression scores."""
     z = out[:, : 3 * C].reshape(-1, 3, C)
     utility = out[:, 3 * C : 3 * C + 4]
     return z, np.tanh(0.5 * utility) * 0.5 + 0.5
 
 
 def route(z, pr, rule):
-    """Mix the branch logits using a frozen rule. Requires no labels or domains."""
+    """Combine path logits using the fitted rule, without labels or domain IDs."""
     low, mid, high, scale, penalty = rule
     reward = pr[:, :2] - penalty * pr[:, 2:]
     advantage = np.column_stack((np.zeros(len(z), np.float32), reward))
@@ -39,7 +39,7 @@ def route(z, pr, rule):
 
 
 def estimate(out, y, domain, C):
-    """Fit on development scores. Domain IDs are contiguous integers from zero."""
+    """Choose a rule on the development split. Number domains consecutively from zero."""
     z, pr = unpack(out, C)
     idx = np.arange(len(y))
     yf = np.minimum(C - 1, y)

@@ -1,4 +1,4 @@
-"""Check published SHOA aggregate results with the Python standard library."""
+"""Verify the published SHOA tables with the Python standard library."""
 
 import csv
 import hashlib
@@ -57,7 +57,7 @@ def p_two_sided_t5(t):
 def verify_files():
     hashes = (ROOT / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
     files = {f.relative_to(ROOT).as_posix() for f in ROOT.rglob("*.csv")}
-    check(len(files) == len(hashes) == 14, "Unexpected evidence file count")
+    check(len(files) == len(hashes) == 14, "Expected 14 result tables")
     for line in hashes:
         expected, name = line.split("  ", 1)
         check(name in files, f"Unexpected or duplicate filename {name}")
@@ -119,8 +119,8 @@ def summarize(folder, scores, tests, panels, arms, seeds):
           "Unexpected confirmatory set")
     wins = {p for p in panels if all(r["win95"] == "True" for r in key if panel(r) == p)}
     check(not wins and sum(r["win95"] == "True" for r in key) == 22, "Win totals")
-    print(f"  Simultaneous wins over every control: {len(wins & primary)}/{len(primary)}"
-          f" confirmatory panels, {len(wins)}/{len(panels)} overall")
+    print(f"  Splits with significant gains over all controls: {len(wins & primary)}/{len(primary)}"
+          f" prespecified splits, {len(wins)}/{len(panels)} overall")
     for p in NEW:
         row = next(r for r in key if panel(r) == p and r["arm"] == "NoPacket")
         check(row["wins"] == "6" and row["win95"] == "True", f"NoPacket: {p}")
@@ -133,7 +133,7 @@ def summarize(folder, scores, tests, panels, arms, seeds):
     for p in panels:
         best = max(float(scores[p, a]["mean"]) for a in arms)
         gaps.append(100 * (best - float(scores[p, "SHOA"]["mean"])))
-    print(f"  Descriptive maximum gap to a panel winner: {max(gaps):.3f} points")
+    print(f"  Largest gap between SHOA and the best mean on any split: {max(gaps):.3f} points")
     rows = read(folder, "components")
     check(len(rows) == len(panels) * 2 * 6, "Pathway rows")
     for r in rows:
@@ -146,7 +146,7 @@ def summarize(folder, scores, tests, panels, arms, seeds):
                   int(r[name + "_harms"]), "Pathway count mismatch")
     nli = [r for r in rows if r["panel"] in NLI and r["arm"] == "SHOA"]
     mid, high, final = [sum(int(r[k]) for r in nli) for k in ("mid", "high", "final")]
-    print(f"  Six NLI panels, correct decisions across seeds: {mid} -> {high} -> {final}")
+    print(f"  Correct NLI predictions: base {mid}, residual {high}, selected {final}")
 
 
 def verify_grid(name, panel_count, arm_count, family):

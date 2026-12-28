@@ -1,4 +1,4 @@
-"""Frozen RoBERTa-base feature extraction from a supplied parameter mapping."""
+"""Cache the last two CLS attention rows of frozen RoBERTa-base."""
 
 import torch
 from torch.nn import functional as F
@@ -8,13 +8,15 @@ from .model import group_cls
 
 @torch.no_grad()
 def encode(weights, ids, segment, role, observations):
-    """Build the eight inputs expected by Adapter from four marked role spans.
+    """Return the eight tensors for Adapter.forward.
 
-    weights: RoBERTa-base state dictionary, optionally prefixed by roberta.
-    ids: token ids [B,T] with start token 0 and padding 1.
-    segment: [B,T] with background=0 and four nonempty role groups 1..4.
-    role and observations: [B,4,16] floating descriptors.
-    All tensors must be on one device. Pass the same weights to Adapter.
+    Pass the same RoBERTa-base state dictionary to encode and Adapter.
+    Use the same device for all tensors. The "roberta." prefix is optional.
+
+    Both ids and segment have shape [B, T]. Token IDs start with 0 and
+    use 1 for padding. Group 0 is the background. Each span from 1 to 4
+    must contain a valid token. The role and observations tensors each
+    contain floating-point features of shape [B, 4, 16].
     """
     if ids.ndim != 2 or ids.shape != segment.shape or not (ids[:, 0] == 0).all():
         raise ValueError("Expected token and segment matrices with start token 0")

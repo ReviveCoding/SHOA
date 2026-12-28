@@ -1,9 +1,7 @@
-"""Portable SHOA v1.15 adapter for grouped RoBERTa-base CLS attention.
+"""Four-role adapter for frozen RoBERTa-base.
 
-Pass cached representations of the final two attention sites. The early site
-updates the query used by the adapter, while the last site changes both the
-attention logits and values. The backbone stays frozen. No model files or
-datasets are loaded implicitly.
+The penultimate block supplies the query correction. The final block
+receives the updated CLS attention scores and values.
 """
 
 import torch
@@ -28,10 +26,10 @@ _LAST_LAYER = {
 def group_cls(scores, values, segment, mask):
     """Group frozen CLS attention by background (0) and four role spans (1..4).
 
-    scores are scaled, pre-softmax CLS scores [B, 12, T]. values are the
-    projected values [B, 12, T, 64]. segment and the valid-token mask both
-    have shape [B, T]. Each row should contain a token in each group.
-    Returns [B, 12, 5] log masses and [B, 12, 5, 64] weighted values.
+    Pass scaled CLS logits [B, 12, T] and projected values [B, 12, T, 64].
+    The group IDs and validity mask both have shape [B, T]. Each group
+    needs at least one valid token per example. The outputs are log masses
+    [B, 12, 5] and weighted mean values [B, 12, 5, 64].
     """
     groups = torch.arange(5, device=segment.device)[None, :, None]
     parts = (segment[:, None] == groups) & mask[:, None].bool()
@@ -78,13 +76,15 @@ def _buffer(weights, name, shape):
 
 
 class Adapter(nn.Module):
-    """Three-path adapter with the original build's 13 operator settings.
+    """Three prediction paths with 13 choices of interaction operator.
 
-    last_layer maps RoBERTa-base layer 11 parameter names to tensors, with
-    or without the encoder prefix. Supply the frozen role projections prior
-    [16, 8] and old [24, 8] explicitly. Keep trainable parameters in FP32.
-    Call model.to(device) after construction to move all tensors together.
-    State dictionaries omit the frozen backbone, so pass it again on reload.
+    last_layer holds the final RoBERTa block (encoder.layer.11, zero-based).
+    The constructor accepts full or block-local keys. Supply the fixed
+    projections prior [16, 8] and old [24, 8]. Keep trainable parameters
+    in FP32 and move the adapter with model.to(device).
+
+    The adapter state dictionary omits the backbone. Supply the frozen
+    weights again when loading a checkpoint.
     """
 
     def __init__(self, last_layer, C, *, prior, old, arm="SHOA", task="nli", width=16):
@@ -136,7 +136,7 @@ class Adapter(nn.Module):
 
     @classmethod
     def synthetic(cls, C=3, task="nli", arm="SHOA", width=16):
-        """Create a randomly initialized CPU fixture. It has no learned weights."""
+        """Build a CPU test model with random weights."""
         weights = {}
         for name, shape in _LAST_LAYER.items():
             weight = torch.ones(shape) if len(shape) == 1 else torch.randn(shape) / shape[1] ** 0.5
@@ -168,7 +168,7 @@ class Adapter(nn.Module):
         )
 
     def message(self, x, roles, h, obs, em, ev):
-        """Compute quantized relation packets, evidence, and active candidate counts."""
+        """Return role messages rounded to FP16, the evidence logit and candidate counts."""
         par, ct, sc, et, _ = self.flags.unbind()
         (
             joint, _, old14, shiftprod, hop, hshift, _, _, mlp, sym, fix, cube, nop
@@ -207,7 +207,7 @@ class Adapter(nn.Module):
             + prior[:, :, :3].sum(2) * (0.12 + 3 * par - 0.12 * ct)
             + self.rank(allr[:, :, 2]).squeeze(-1)
         )
-        # Cross uses an ordered input. Other tasks may tie on role reversals.
+        # The benchmark fixes role order. Reversals can tie on other tasks.
         ranks = ranks * (1 - ct) + ct * self.fixed[:8].flip(0)[None, :] * 40
         idx = ranks.topk(self.K, dim=1).indices
         score = ranks.gather(1, idx)
@@ -228,7 +228,7 @@ class Adapter(nn.Module):
         g = self.orient(q).tanh()[:, None] * (1 - ct)
         pair = a * b + 0.16 * g * (a + sign * b)
 
-        # Compute both routes on the shared graph, then select by arm.
+        # All configurations evaluate both routes before selecting one.
         msg = self.bridge(pair + (0.3 * (a - b) + 0.3 * self.reflect(a + b)).tanh() * (1 - ct))
         dec = self.decode(msg.half().float())
         two = hop + hshift + mlp

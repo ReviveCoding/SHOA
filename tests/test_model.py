@@ -1,4 +1,4 @@
-"""Offline SHOA v1.15 tests using synthetic inputs and a random frozen block."""
+"""Test the adapter and selection policy on synthetic inputs."""
 
 import unittest
 

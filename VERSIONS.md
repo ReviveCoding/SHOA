@@ -1,21 +1,21 @@
-# Research milestones
+# Research history
 
-The GitHub tag v1.15.0 packages research revision v1.15. Earlier numbers below identify experimental milestones. They are not separate GitHub tags. The source here implements v1.15. The CSVs preserve comparisons from the last three revisions.
+The code implements SHOA v1.15. The first public release is [v1.15.0](https://github.com/ReviveCoding/SHOA/releases/tag/v1.15.0). Earlier version numbers refer to experiments in the same research series.
 
-| Revision | Reason to keep it | Available in this release |
+| Revision | Experiment | Records |
 |---|---|---|
-| v1.6 | Weight lineage for the earlier syntax path | Historical note |
-| v1.8 | Reference for preserving the learned syntax path | Historical note |
-| v1.12 | Controlled study of combining repeated observations before role binding | Historical note |
-| v1.13 | Early public benchmark reference with strong task-specific results | [Means](results/v1.13/means.csv) and [comparisons](results/v1.13/comparisons.csv) |
-| v1.14 | Alignment and two-stage comparison reference | [Means](results/v1.14/means.csv) and [comparisons](results/v1.14/comparisons.csv) |
-| v1.15 | Two attention sites, three prediction paths and held-out evaluation | [Implementation](shoa/), [tests](tests/), [synthetic evaluation](benchmark/) and [results](results/v1.15/) |
+| v1.6 | Trained the syntax model later used in v1.8 | Historical reference |
+| v1.8 | Retained the trained syntax path | Historical reference |
+| v1.12 | Combined repeated observations before assigning roles, using v1.11 weights | Historical reference |
+| v1.13 | Evaluated eight configurations on 12 splits | [Means](results/v1.13/means.csv) and [comparisons](results/v1.13/comparisons.csv) |
+| v1.14 | Compared channel alignment and two-stage computation | [Means](results/v1.14/means.csv) and [comparisons](results/v1.14/comparisons.csv) |
+| v1.15 | Evaluated three prediction paths using the last two attention blocks | [Code](shoa/), [tests](tests/), [benchmark](benchmark/) and [results](results/v1.15/) |
 
-The retained v1.8 path reproduced 96.24% on the earlier G/H grammar inputs across 12 seeds. The v1.15 NLI path scored 49.95% on direct G/H transfer. The archived reference score belongs to v1.8. The v1.12 study used v1.11 weights and examined repeated observations in a separate protocol.
+On the G/H grammar inputs, the v1.8 syntax model reproduced 96.24% accuracy across 12 seeds. The v1.15 model trained for natural language inference scored 49.95% when applied directly to the same grammar task. The two scores come from different training protocols.
 
-## Selected historical means
+## SHOA scores by revision
 
-Scores are in points on a 0–100 scale. The table uses the SHOA configuration of each revision. Training protocols and seeds differ. Each column represents its own experiment.
+These seven evaluations used the same test inputs. Each column gives the mean for that revision on a 0 to 100 scale. Training protocols and seeds varied across revisions.
 
 | Evaluation | Metric | v1.13 | v1.14 | v1.15 |
 |---|---|---:|---:|---:|
@@ -27,4 +27,4 @@ Scores are in points on a 0–100 scale. The table uses the SHOA configuration o
 | MuSiQue answerability | Accuracy | 56.28 | 58.42 | 58.50 |
 | MuSiQue support | Positive F1 | 38.64 | 41.08 | 41.57 |
 
-The same evaluation inputs were used for these seven panels. Agreement across versions measures repeatability on those inputs. The cross panels used new draws in v1.15 and should be compared against controls within each revision.
+The four-role benchmark used fresh contexts in v1.15. For that task, compare each model with the controls from the same revision.

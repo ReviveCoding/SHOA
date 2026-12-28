@@ -1,4 +1,4 @@
-"""Regenerate the synthetic four-role task and score the released binary decisions."""
+"""Regenerate the four-role labels and score the saved predictions."""
 
 import argparse
 import csv
@@ -97,7 +97,7 @@ def replay():
         print(f"{arm:16s} {acc:11.2%} {exact:15.2%}")
     robust = sum(int(v.sum()) for v in complete.values())
     require(robust == 205, "Unexpected all-seed context count")
-    print(f"SHOA correct on every combination in every seed: {robust}/256 contexts")
+    print(f"All 16 predictions correct across all six SHOA runs: {robust}/256 contexts")
 
 
 def features(split):
@@ -111,7 +111,7 @@ def features(split):
 
 
 def probe():
-    """Fit the separate two-stage diagnostic with its original optimization schedule."""
+    """Fit a two-stage classifier using the original training schedule."""
     x, y = features("train")
     tests = [features(split) for split in ("testA", "testB")]
     results = []
@@ -125,12 +125,12 @@ def probe():
                 w -= .18 * (f.T @ (p - y[idx]) / len(idx) + .0002 * w)
         results.append([np.mean((f @ w > 0) == t) for f, t in tests])
     a, b = np.mean(results, axis=0)
-    print(f"Separate two-stage diagnostic, unmatched budget: A {a:.4%}, B {b:.4%}")
+    print(f"Two-stage classifier (separate compute budget): A {a:.4%}, B {b:.4%}")
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--probe", action="store_true", help="Also fit the CPU two-stage diagnostic")
+    cli.add_argument("--probe", action="store_true", help="Also fit a two-stage classifier on CPU")
     if cli.parse_args().probe:
         probe()
     replay()

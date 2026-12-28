@@ -1,12 +1,12 @@
-# Inside the SHOA adapter
+# SHOA adapter
 
-The design links three decisions. It selects a role ordering, uses those roles to change what CLS reads and estimates when an alternative prediction is worth using.
+The [encoder](shoa/backbone.py) caches the CLS attention row from the last two blocks of RoBERTa-base. The [adapter](shoa/model.py) uses the penultimate block to form a query and the final block to apply the role updates. In the state dictionary, these blocks are `encoder.layer.10` and `encoder.layer.11`, respectively.
 
-SHOA keeps all 12 layers of RoBERTa-base frozen. At width 16, the [adapter](shoa/model.py) registers 167,154 trainable parameters before the output classifier. Each class adds 96 weights and one bias, giving 167,445 parameters for three-way natural-language inference. This count includes modules shared across the experimental configurations. It excludes the backbone and two fixed role projections.
+All 12 encoder blocks stay frozen. At width 16 the adapter has 167,154 trainable parameters plus 97 per output class. The count includes modules shared across configurations. The two fixed projections are buffers.
 
-## How a role changes attention
+## Grouped attention
 
-The [encoder](shoa/backbone.py) records the CLS attention row in layers 11 and 12. It partitions valid tokens into background and four marked groups. For one head, let $s_i$ and $v_i$ be the score and value of token $i$. Each group $G_g$ needs only two cached quantities.
+Each valid token belongs to the background group or to one of four marked spans. For a single head, let $s_i$ and $v_i$ denote the attention score and value of token $i$. The encoder stores the log mass and weighted mean value for each group $G_g$.
 
 ```math
 L_g = \log\sum_{i\in G_g}\exp(s_i),
@@ -21,30 +21,21 @@ o = \sum_{g=0}^{4} \operatorname{softmax}(L+\delta)_g
     (\bar v_g + \Delta v_g).
 ```
 
-The score offset cancels when normalizing inside a group. If a role’s total attention rises from 10% to 20%, two tokens that split its weight 3 to 1 still split it 3 to 1. The grouped calculation gives the same result as applying these offsets token by token, up to floating-point rounding. The [grouping test](tests/test_model.py) checks the score identity against full token attention.
+A common score offset cancels in the ratio of any two token weights within a group. The adapter can therefore redistribute attention across spans while preserving the relative weights inside each span. The [unit test](tests/test_model.py) compares the grouped calculation with token-level attention under the same score offsets.
 
-| Stage | Operation | Effect |
-|---|---|---|
-| Layer 11 | Reweight the cached groups and subtract the original attended value | The difference steers the adapter query without rerunning the layer |
-| Role interaction | Combine ordered pairs, triples and four-role products, then form a separate nonlinear residual | Produce three candidate predictions from shared parameters |
-| Layer 12 | Apply head-specific score offsets and value changes shared across heads, leaving the background offsets at zero | Change both how much CLS reads from a role and what that role contributes |
-| Classifier | Combine the frozen block output with a direct projection of the role messages | Retain a direct route from the interaction to the prediction |
+## Forward pass
 
-The synthetic four-role task uses a fixed role order and an explicit four-way product in the middle path. Its final decisions match the fixed-query control. Those scores therefore tell us about composition under the supplied alignment choices. They provide no evidence that learned query selection helped on that task.
+The adapter first reweights the cached groups in the penultimate block. It subtracts the original attention output and projects the difference into the query. This step uses the cached values without rerunning the block.
 
-## Relation to earlier work
+For each candidate ordering of the roles, the adapter constructs a pairwise term and extends it to three and four roles. The three paths share weights. The first uses the pairwise term, the second mixes interaction orders, and the third adds a nonlinear residual to the second.
 
-| Research direction | Earlier work | What SHOA tests |
-|---|---|---|
-| Higher-order attention | [Clift et al. (2019)](https://arxiv.org/abs/1909.00668) combine value vectors through tensor products in a simplicial Transformer. | Can four marked roles steer an existing CLS attention row through group-level score and value changes? |
-| Frozen-model adaptation | [Li and Liang (2021)](https://aclanthology.org/2021.acl-long.353/) learn continuous prefixes for generation with frozen model parameters. | Can the roles in each example supply the intervention, with separate predictions for different interaction orders? |
-| Contrast sets | [Gardner et al. (2020)](https://aclanthology.org/2020.findings-emnlp.117/) evaluate changes in predictions under meaningful input perturbations. | Does a model get every one of the 16 controlled variants right, and does it still do so across training seeds? |
+Each path produces four messages. A message shifts the attention score of its span separately for each head and adds a value vector shared across heads. Both offsets are zero for the background. The classifier receives the frozen block output and a direct projection of the mean role message.
 
-These papers give architectural and evaluation context. The [experiment tables](results/README.md) compare the implementations in this repository.
+On the [synthetic benchmark](benchmark/README.md), the role order is fixed and the middle path uses the four-way product directly. The residual includes another factorization of that product and a learned term. Replacing the learned query with a fixed query left every final prediction unchanged on these two splits.
 
-## Input contract
+## Inputs
 
-Use the state dictionary of the original RoBERTa-base architecture. The public interface accepts keys with or without the `roberta.` prefix. Supply the tensors on the same device. Weights for the encoder are external. The study used half-precision frozen tensors and full-precision trainable parameters. CPU tests also cover a random frozen block.
+Use a RoBERTa-base state dictionary with or without the `roberta.` prefix. Keep all tensors on the same device. The experiments used FP16 for frozen weights and FP32 for trainable parameters.
 
 | Argument | Shape | Meaning |
 |---|---|---|
@@ -55,11 +46,13 @@ Use the state dictionary of the original RoBERTa-base architecture. The public i
 | `prior` | 16 × 8 | Fixed projection of each role's features |
 | `old` | 24 × 8 | Fixed projection after feature expansion |
 
-The original language runs appended four role spans to the text pair, using at most eight subword tokens per span and a total length of 112. Group 0 contained the text pair and separators. Natural-language inference used windows around candidate predicates. Synthetic event inputs used the known grammar to extract and normalize spans. The task-specific rules that produce these descriptors and the two historical projection matrices are external inputs to this release. Substituting new descriptors or projections defines a new experiment.
+For the language experiments, we appended four spans of up to eight subword tokens each to the text pair. The total sequence length was 112. Group 0 contained the original pair and separators. Natural language inference (NLI) used windows around candidate predicates. For synthetic events, the grammar determined how to extract and normalize spans.
 
-## Wiring a model
+The feature extraction rules and the original `prior` and `old` matrices are external inputs. Training with replacement features or projections changes the experiment.
 
-This function accepts tensors from the caller. It demonstrates one weighted training step on cached features. In a training loop, create the adapter once, keep the optimizer across batches and use the same role definitions on the development split.
+## Training
+
+Build the adapter once and retain the optimizer across batches. The example below takes one weighted gradient step.
 
 ```python
 import torch
@@ -79,15 +72,23 @@ def step(model, optimizer, weights, ids, segment, role, observations, labels, sa
     return loss.detach()
 ```
 
-The input order for a cached batch is CLS, four pooled roles, final log masses, final values, role features, observations, penultimate log masses and penultimate values. The two log-mass arrays have shape B × 12 × 5. The two value arrays have shape B × 12 × 5 × 64. Both layers use the [grouped calculation above](#how-a-role-changes-attention).
+`encode` returns a tuple in the order expected by `Adapter.forward`.
 
-## Paths and selection
+| Index | Tensor | Shape |
+|---:|---|---|
+| 0 | CLS input to the final block | B × 768 |
+| 1 | Mean hidden state of each span | B × 4 × 768 |
+| 2, 6 | Log masses in the final and penultimate blocks | B × 12 × 5 |
+| 3, 7 | Group values in the final and penultimate blocks | B × 12 × 5 × 64 |
+| 4, 5 | Role features and observations | B × 4 × 16 |
 
-The classifier produces low-order, base higher-order and residual higher-order logits. For each richer path, training distinguishes two events relative to the low-order prediction. A correction turns an error into a correct answer. A regression turns a correct answer into an error. Predicting these outcomes separately gives four utility scores.
+## Prediction and selection
 
-This distinction matters in the [six NLI panels](results/v1.15/components.csv). Across 242,748 decisions including repeats across seeds, the residual path gained 756 net correct answers over the base higher-order path. The selection policy gave back 729, leaving a net gain of 27. Both comparisons use shared weights.
+For each higher-order path, the training loss distinguishes corrections from regressions relative to the pairwise prediction. A correction changes a wrong answer to a right one. A regression does the reverse. The loss gives positive targets triple weight. The four output scores are uncalibrated.
 
-`model.outputs(x)` packs those logits, four utility scores, an evidence logit and the number of surviving candidates. Fit the mixing rule on development data only.
+Across the [six NLI splits](results/v1.15/components.csv), the residual increased the number of correct predictions from 135,708 to 136,464. After selection, 135,735 predictions were correct. Selection reduced the net gain from 756 to 27. The 242,748 predictions include repeated examples across seeds.
+
+`model.outputs(x)` returns the logits from all three paths, the four scores, an evidence logit and the number of retained candidates. Fit the [selection rule](shoa/policy.py) on development data only.
 
 ```python
 from shoa import policy
@@ -100,11 +101,16 @@ def predict(dev, dev_labels, dev_domains, test, classes=3):
     return policy.classify(fused), weights
 ```
 
-For binary F1 tasks, estimate the cut with `policy.cut` on fused development logits and pass it to `policy.classify`. Utility scores use an asymmetric training loss and are uncalibrated. The routing policy may select a single fixed branch for an entire fit.
+For binary F1 tasks, call `policy.cut` on the combined development logits and pass the resulting threshold to `policy.classify`. The selection rule can assign all the weight to one path for an entire run.
 
-## Experimental conditions and limitations
+## Experimental settings
 
-- The main run used six seeds, batch size 512, learning rate 0.002 and width 16. Ten task-specific training runs per seed and configuration gave 780 fits. The two exploratory width studies added 60 fits. MNLI and ANLI shared one training run per seed and configuration. Independent training of synthetic and language tasks limits conclusions about transfer between them.
-- The three paths emit four role messages each. At width 16, their FP16 payload is 3 × 4 × 16 × 2 = 384 bytes per example. The two-stage comparison also uses a 64-byte intermediate. Operators share the same graph and can read common context tensors again. These byte counts describe named tensors only.
-- A role reversal can leave candidate scores tied. On the two cross panels the order was fixed and one candidate was retained. On the remaining panels both slots were retained. The tested configuration did not demonstrate input-adaptive savings.
-- A channelwise product of four inputs can be reassociated. The additional cross residual includes a repeated product and a learned nonlinear term. The observed results do not establish an irreducible advantage over two-stage computation.
+The main experiment used width 16, batch size 512 and a learning rate of 0.002. Ten training runs for each of 13 configurations and six seeds yielded 780 fits. The width 8 and 32 experiments added 60 fits. MNLI and ANLI shared one fit per configuration and seed. The synthetic and language tasks used separately trained models.
+
+At width 16, the FP16 role messages occupy 384 bytes per example across all three paths (3 × 4 × 16 × 2). The two-stage control also passes a 64-byte intermediate. Both methods can reread shared context tensors, so these counts cover only the messages. Candidate selection retained one ordering on the synthetic four-role splits and both candidates on every other split. Reversing the roles can produce tied scores.
+
+## Related work
+
+[Clift et al. (2019)](https://arxiv.org/abs/1909.00668) use tensor products of values in higher-order attention. [Li and Liang (2021)](https://aclanthology.org/2021.acl-long.353/) learn continuous prefixes for a frozen language model. SHOA conditions the update on four spans from the current input and applies it to the scores and values in the final CLS attention row.
+
+The four-role benchmark is related to the contrast sets of [Gardner et al. (2020)](https://aclanthology.org/2020.findings-emnlp.117/). The synthetic task enumerates all 16 sign patterns for each context, so a single inconsistent prediction lowers the exact-context score.

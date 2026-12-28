@@ -1,4 +1,4 @@
-"""End-to-end feature extraction with a small vocabulary and shared fake layers."""
+"""Test feature extraction with a small vocabulary and shared random weights."""
 
 import unittest
 

@@ -1,24 +1,30 @@
-# Four-role evaluation
+# Four-role benchmark
 
-Run `python benchmark/four_way.py` at the repository root with NumPy. The program regenerates targets from the original seeds, reconstructs the order of the sign combinations, decodes binary predictions, and checks all 156 scores against the six-seed tables. It reads no model weights. The optional `--probe` flag fits the separate linear diagnostic.
+From the repository root, run the scoring script with Python and NumPy.
+
+```bash
+python benchmark/four_way.py
+```
+
+The script regenerates the labels, decodes the [saved predictions](predictions.csv) and checks accuracy and exact-context accuracy against the [run log](../results/v1.15/seed_scores.csv). It covers 156 runs across two splits, 13 configurations and six seeds. It requires no model weights.
 
 ## Task
 
-Each context starts with four independent ten-channel vectors. Each vector is multiplied by a sign. The 16 possible sign assignments give 16 examples per context, with eight positive and eight negative labels. Panel B also varies the scales across channels. Each panel has 128 new contexts. Training and testing share a generating function.
+A context consists of four independent vectors of length ten. Multiplying each vector by either +1 or -1 gives 16 examples, eight per class. Splits A and B each contain 128 held-out contexts. Split B varies the scale across channels. All splits use the same labeling function.
 
-For a fixed context the target sign has the form
+With labels encoded as $-1$ and $+1$, let $c$ denote the label for the all-positive sign pattern. The label for any pattern $s$ is
 
 ```math
 y(s) = c\,s_1 s_2 s_3 s_4,\qquad s_j\in\{-1,+1\}.
 ```
 
-Removing any one role leaves two indistinguishable examples with opposite labels. A predictor observing any fixed set of three roles is therefore limited to 50% accuracy. A real-valued decision score that is a sum of functions of at most three signs has zero inner product with the four-sign product. Such a score cannot classify all 16 examples correctly at a fixed threshold. A composition of two pairwise stages can still express the four-way product.
+If one role is hidden, each visible input occurs twice with opposite labels. Accuracy is then limited to 50%. More generally, any sum of functions that each depend on at most three signs is orthogonal to the four-sign product over the full set of 16 combinations. No fixed threshold on that sum can classify all 16 examples correctly. A two-stage model can still multiply two pair products.
 
-## Why alignment matters
+## Channel alignment
 
-The target combines two products. One multiplies the same channel across all four roles. The other shifts the second and fourth roles by one channel in opposite directions before multiplying. A model can use all four inputs yet still multiply the wrong channels.
+The target combines two products. One multiplies corresponding channels across all four roles. The other shifts roles two and four by one channel in opposite directions before multiplying.
 
-The product controls in [the adapter](../shoa/model.py) let us change just this choice. Factor13 multiplies corresponding channels. ShiftProduct also receives circular shifts in both directions, including the correct one. Across the two panels and six seeds, ShiftProduct gained 27.47 accuracy points on average and scored higher in all 12 paired runs. This is a descriptive comparison of the [recorded scores](../results/v1.15/seed_scores.csv).
+`Factor13` uses corresponding channels. `ShiftProduct` also uses both circular shifts, one of which matches the target. Accuracy rose by 27.47 percentage points on average, with a gain in all 12 paired runs. This comparison is descriptive.
 
 | Operator | Accuracy | All 16 correct |
 |---|---:|---:|
@@ -30,18 +36,22 @@ The product controls in [the adapter](../shoa/model.py) let us change just this 
 | TwoHop | 62.56% | 59.18% |
 | TwoHopShift | 50.00% | 0.00% |
 
-The same shifts did not rescue the tested two-stage bottleneck. TwoHopShift scored 50.00%. The [separate two-stage diagnostic](#two-stage-diagnostic) shows that the information carried between stages matters too.
+The last column reports exact-context accuracy. A context counts as correct only if all 16 predictions match the labels. SHOA met that criterion in 1,387 of 1,536 evaluations. All six runs classified every variant correctly for 205 of the 256 distinct contexts.
 
-SHOA solved 1,387 of 1,536 context–seed pairs. Of the 256 distinct contexts, 205 were solved by every seed. The same test examples recur across seeds.
+## Two-stage classifier
 
-## Stored predictions
+```bash
+python benchmark/four_way.py --probe
+```
 
-Each row of [predictions.csv](predictions.csv) corresponds to one panel, configuration and seed. The hexadecimal field encodes 128 successive two-byte masks in increasing signed context ID order. Within a mask, bit number 0 through 15 is the sign pattern of the first channel in each role, with the first role as the least significant bit. A set bit denotes prediction 1.
+The first stage sends 30 FP32 pair products, ten per shift, to the second stage. This takes 120 bytes per example. The second stage combines them with products of the remaining two roles and fits a linear classifier.
 
-The generator verifies the group ordering and target parity before scoring. The original context ID is a signed little-endian eight-byte BLAKE2b digest of the corresponding identifier.
+The classifier reached 92.19% on A and 95.31% on B. Its optimizer and computational cost differ from those of the models in the table. The result shows that a two-stage model can solve the task even though `TwoHopShift` scored 50%.
 
-The energy columns store two derived scalar summaries of the decision margin per run. The first is the sum over contexts of the squared fourth-order Walsh coefficient. The second is the sum of within-context population variances. Ratios with zero denominator are undefined. These summaries are descriptive. Their values cannot be independently recovered from binary decisions alone.
+## Prediction format
 
-## Two-stage diagnostic
+Each row of `predictions.csv` identifies one split, configuration and seed. The hexadecimal field stores 128 two-byte masks in ascending order of signed context ID. Each ID is an eight-byte BLAKE2b digest interpreted as a signed little-endian integer.
 
-The first stage forwards 30 float32 pair products using three circular shifts, or 120 bytes per example. The second stage combines this message with the other two roles and fits a linear classifier. On the original splits it reaches 92.19% on A and 95.31% on B. Different optimization and computation costs prevent a direct budget-matched ranking. This construction shows why a successful four-role classifier alone cannot establish a separation from all two-stage models.
+Each mask contains one prediction per bit. The bit index encodes the signs of the four first-channel values, with role one in the least significant position. A set bit represents class 1. The script checks the ordering and label parity before scoring.
+
+`fourth_order_energy` sums the squared fourth-order Walsh coefficients of the decision margins across contexts. `total_energy` sums the within-context population variances. Their ratio is undefined when the denominator is zero. Recomputing these columns requires the original margins.

@@ -1,78 +1,20 @@
-# SHOA · Four-role attention for frozen RoBERTa
+# SHOA
 
-SHOA lets four marked spans jointly change where the model attends and what it reads. The adapter learns interactions between roles, adjusts the final CLS attention scores and values, and tracks which decisions the extra interactions fix or break. The three-class model has 167,445 trainable parameters, including the classifier.
+SHOA is a PyTorch adapter for frozen RoBERTa-base. It uses interactions among four marked spans to modify the CLS attention scores and values in the final layer. The three-class model has 167,445 trainable parameters, including the classifier.
 
-[How it works](MODEL.md) · [Replay the benchmark](benchmark/README.md) · [Inspect the evidence](results/README.md) · [Version history](VERSIONS.md) · [Release](https://github.com/ReviveCoding/SHOA/releases/tag/v1.15.0)
+The [adapter](MODEL.md) pools attention over each span and the surrounding text. The same classifier scores three paths for each input. The first uses pairwise interactions, the second adds higher-order terms and the third includes a learned residual. The [per-path counts](results/v1.15/components.csv) show how often each change corrects an error or introduces one.
 
-## What changes when all four roles matter?
+## Four-role benchmark
 
-In the synthetic benchmark, flipping any one role reverses the answer. A model that sees any fixed three roles can reach only 50% accuracy. Each held-out context has 16 sign combinations. One mistake is enough to fail the entire context.
+Each context has 16 variants. Reversing the sign of any one role flips the label. A model with access to only three fixed roles can get at most eight variants right.
 
-| Test | SHOA v1.15 | What it measures |
-|---|---:|---|
-| Individual decisions | 92.14% | Accuracy over 4,096 examples, averaged across six seeds |
-| Complete contexts | 90.30% | All 16 answers correct in 1,387 of 1,536 context–seed pairs |
-| Consistency across training runs | 205 of 256 | Contexts solved perfectly by all six seeds |
+SHOA averaged 92.14% accuracy over 4,096 held-out examples. It classified all 16 variants correctly in 90.30% of contexts across six training seeds. For 205 of the 256 distinct contexts, all six runs got every variant right.
 
-SHOA outperformed six of the twelve controls on both panels after adjustment for 840 comparisons. A simpler product model rose from 65.25% to 92.71% accuracy when given the same candidate channel shifts as SHOA. The [alignment experiment](benchmark/README.md#why-alignment-matters) shows how much of the result a simpler operator can recover.
+A simple product of corresponding channels scored 65.25%. Allowing one-channel shifts in either direction raised its accuracy by 27.47 percentage points to 92.71%, slightly above SHOA. The [benchmark](benchmark/README.md) includes both versions and a separate two-stage classifier.
 
-On language tasks, SHOA gained 20.22 macro F1 points on RAMS role classification, 19.70 positive-class F1 points on MuSiQue paragraph support and 13.37 accuracy points on MNLI mismatched over a control with the relation pathway disabled. Each gain held across all six seeds and [passed the adjusted paired test](results/README.md#what-the-relation-pathway-contributes). [See the strongest alternative on each task](#results-from-v115).
+## Results
 
-## What SHOA adds
-
-1. Role-level attention updates. SHOA groups tokens into four roles and background. It uses cached attention from layer 11 to guide the adapter query, then changes the weight and value of each role in layer 12. A score change preserves the relative attention weights within a role.
-2. Three predictions from the same weights. A low-order path, a higher-order path and a higher-order path with a residual each make a prediction. Separate training targets record when either richer path corrects an error or overturns a correct answer. This exposes losses introduced by the final selection policy.
-3. A controlled test of alignment. We give a product model and a two-stage model the same candidate shifts, then test each again without the shifts. The released predictions let anyone check every sign combination on CPU.
-
-[Adapter equations and related work](MODEL.md#how-a-role-changes-attention) · [PyTorch implementation](shoa/model.py) · [Path-by-path results](results/v1.15/components.csv)
-
-## Verify the results on CPU
-
-From the repository root, run the following with Python 3.9 or later.
-
-```bash
-python tools/verify_results.py
-```
-
-This standard-library check verifies the aggregate tables for v1.13, v1.14 and v1.15, including the two exploratory width studies. It checks 1,717 reported statistical contrasts across the five comparison families.
-
-With NumPy installed, regenerate the synthetic targets and score the recorded decisions for all 13 configurations. No GPU or downloads are needed for this step.
-
-```bash
-python benchmark/four_way.py
-```
-
-Add `--probe` to train a separate two-stage diagnostic on CPU. It uses a different optimizer and cost budget. Its results are excluded from the main ranking.
-
-## Use the implementation
-
-In an environment with PyTorch and NumPy, install the package and run the CPU tests.
-
-```bash
-python -m pip install -e .
-python -m unittest discover -s tests -v
-```
-
-The following synthetic example counts trainable parameters and checks the training path with random weights.
-
-```python
-import torch
-from shoa import Adapter, synthetic_inputs
-
-torch.manual_seed(115)
-adapter = Adapter.synthetic(C=3, task="nli")
-print(sum(p.numel() for p in adapter.parameters() if p.requires_grad))  # 167445
-batch = synthetic_inputs(batch=2)
-loss = adapter.objective(batch, torch.tensor([0, 1]), torch.ones(2))
-loss.backward()
-print(float(loss.detach()))
-```
-
-For actual inputs, [the model guide](MODEL.md) describes how to supply the backbone parameters, four token groups, two fixed role projections and example descriptors. The random fixture is only a code check.
-
-## Results from v1.15
-
-The main study compared 13 configurations on 22 evaluation panels. The table shows selected six-seed means on a 0–100 scale. NoPacket disables the relation pathway and its linked interventions. The gain uses unrounded means. The last column gives the highest mean among the other 12 configurations on each panel.
+The main experiment used 13 configurations, 22 evaluation splits and six seeds. The table reports selected means on a 0 to 100 scale. `NoPacket` disables the query correction, role messages and auxiliary evidence signal together. Gains use unrounded scores. The last column lists the best of the 12 controls on each split.
 
 | Evaluation | Metric | SHOA | NoPacket | Gain vs NoPacket | Highest control |
 |---|---|---:|---:|---:|---|
@@ -88,16 +30,45 @@ The main study compared 13 configurations on 22 evaluation panels. The table sho
 | ContractNLI | Macro F1 | 60.35 | 49.46 | +10.89 | 60.87 FixedQuery |
 | SciREX candidate classification | Positive F1 | 60.69 | 63.37 | -2.67 | 63.37 NoPacket |
 
-See [all 22 panels](results/v1.15/means.csv), [per-seed results](results/v1.15/seed_scores.csv) and [paired comparisons](results/v1.15/comparisons.csv).
+SHOA outperformed `NoPacket` on 12 of 22 splits, including all five new splits, after Bonferroni correction for 840 comparisons. The [gains on RAMS, MuSiQue support and MNLI mismatched](results/README.md#comparison-with-nopacket) held across all six seeds. SHOA scored 0.12 points above the best control on held-out SNLI. No split showed a statistically significant advantage over every control.
 
-### Reading the comparisons
+The models shared inputs, training schedules and tensor shapes. The experiments did not measure total training and inference FLOPs or memory traffic at the hardware level.
 
-- How often did the pathway help? SHOA beat NoPacket on 12 of 22 panels under the study's adjusted paired test. These include all five new panels, with six wins in six seeds on each. NoPacket removes several signals together, so this comparison measures their combined effect.
-- Did SHOA beat the strongest alternatives? None of the six prespecified panels established a win over every control. On held-out SNLI, SHOA had the highest mean, just 0.12 points above PairMLP. On SciREX, NoPacket led by 2.67 points.
-- Does the benchmark require a single four-way operation? A [two-stage diagnostic](benchmark/README.md#two-stage-diagnostic) also solves the task. The main framework matched inputs, training schedules and tensor shapes within each study. Exact training and inference FLOPs and physical memory traffic remain unverified.
+[Statistical methods](results/README.md) | [All 22 splits](results/v1.15/means.csv) | [Individual runs](results/v1.15/seed_scores.csv) | [Paired comparisons](results/v1.15/comparisons.csv)
 
-## Release scope
+## Reproducing the scores
 
-The repository includes portable PyTorch source for the v1.15 adapter, frozen encoder feature extraction, the selection policy, CPU tests, synthetic decisions and aggregate evidence. It does not distribute model checkpoints, pretrained weights, private training infrastructure, or natural-language examples and their per-item outputs. Recomputing the reported summaries is separate from training the original models. Public-corpus training requires independently obtained datasets, feature construction and learned projections.
+Run these commands from the repository root with Python 3.9 or later.
 
-See [the release notes](CHANGELOG.md) for the scope of this research snapshot.
+```bash
+python tools/verify_results.py
+python benchmark/four_way.py
+```
+
+The first command checks 1,717 comparisons from v1.13 through v1.15 using the standard library. The second uses NumPy to regenerate the synthetic labels and score the saved predictions. Both run on CPU without downloading weights or data. Add `--probe` to the second command to fit the two-stage classifier.
+
+## Installation
+
+```bash
+python -m pip install -e .
+python -m unittest discover -s tests -v
+```
+
+This example runs a backward pass with random weights.
+
+```python
+import torch
+from shoa import Adapter, synthetic_inputs
+
+torch.manual_seed(115)
+adapter = Adapter.synthetic(C=3, task="nli")
+print(sum(p.numel() for p in adapter.parameters() if p.requires_grad))  # 167445
+batch = synthetic_inputs(batch=2)
+loss = adapter.objective(batch, torch.tensor([0, 1]), torch.ones(2))
+loss.backward()
+print(float(loss.detach()))
+```
+
+The repository includes aggregate scores for language tasks. Training requires external datasets, RoBERTa weights, span extraction rules and two fixed projections. [MODEL.md](MODEL.md#inputs) describes the inputs. The release excludes trained checkpoints and individual language predictions.
+
+[Research history](VERSIONS.md) | [Release notes](CHANGELOG.md)
