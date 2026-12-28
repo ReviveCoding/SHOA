@@ -12,6 +12,21 @@ Run `python tools/verify_results.py` from the repository root with Python 3.9 or
 
 The main v1.15 run uses width 16. The width 8 and 32 runs are exploratory analyses of the two synthetic cross panels. Each has its own correction family. A panel is one evaluation split. Some panels share the same fitted model. Counts of panels or seeds should never be treated as counts of independent datasets.
 
+## What the relation pathway contributes
+
+Across 22 panels, SHOA recorded 12 statistically supported gains over NoPacket under the main study's adjusted paired test. The four language results below all favored SHOA in six of six seeds. Each interval covers the gain in points on a 0–100 scale, calculated before rounding.
+
+| Evaluation | Metric | Gain vs NoPacket | Simultaneous 95% interval | Adjusted p |
+|---|---|---:|---:|---:|
+| RAMS, supplied spans | Macro F1 | +20.22 | [6.25, 34.18] | 0.0082 |
+| MuSiQue, paragraph support | Positive F1 | +19.70 | [9.20, 30.19] | 0.0023 |
+| Held-out SNLI | Accuracy | +14.87 | [4.62, 25.11] | 0.0081 |
+| MNLI mismatched | Accuracy | +13.37 | [3.49, 23.26] | 0.0114 |
+
+NoPacket switches off the query correction, outgoing role messages and auxiliary evidence signal together. It retains the frozen encoder and classification machinery. A gain measures the combined effect of these changes. The [full table](v1.15/comparisons.csv) includes the other controls, for which the effect sizes can be much smaller.
+
+On each synthetic four-role panel, SHOA had a positive simultaneous lower bound against NoPacket, SelfAttention, DotPair, PairMLP, Cubic and TwoHopShift. These names refer to specific configurations of the shared adapter. ShiftProduct had the highest mean on both panels. See [the alignment controls](../benchmark/README.md#why-alignment-matters).
+
 ## Reading the CSVs
 
 - `means.csv` contains the primary score, sample standard deviation across seeds, accuracy, negative log likelihood (NLL, natural logs), and the fraction of groups where every answer was correct. A panel identifier joins `task` and `split` with an underscore. The label frequencies and modal scores use evaluation labels and serve only as descriptive references.

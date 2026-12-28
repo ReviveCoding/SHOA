@@ -1,6 +1,46 @@
-# Adapter guide
+# Inside the SHOA adapter
 
-SHOA v1.15 uses a frozen 12-layer RoBERTa-base encoder and learns an adapter. The [encoder](shoa/backbone.py) records grouped CLS attention at the last two layers. The [adapter](shoa/model.py) uses a change in the penultimate layer's attended value to form its query. At the final layer it changes both the attention scores and the values. A direct projection from the relation features also reaches the classifier. There is no full rerun of the penultimate layer after the query correction.
+The design links three decisions. It selects a role ordering, uses those roles to change what CLS reads and estimates when an alternative prediction is worth using.
+
+SHOA keeps all 12 layers of RoBERTa-base frozen. At width 16, the [adapter](shoa/model.py) registers 167,154 trainable parameters before the output classifier. Each class adds 96 weights and one bias, giving 167,445 parameters for three-way natural-language inference. This count includes modules shared across the experimental configurations. It excludes the backbone and two fixed role projections.
+
+## How a role changes attention
+
+The [encoder](shoa/backbone.py) records the CLS attention row in layers 11 and 12. It partitions valid tokens into background and four marked groups. For one head, let $s_i$ and $v_i$ be the score and value of token $i$. Each group $G_g$ needs only two cached quantities.
+
+```math
+L_g = \log\sum_{i\in G_g}\exp(s_i),
+\qquad
+\bar v_g = \sum_{i\in G_g} \exp(s_i-L_g) v_i.
+```
+
+Suppose a relation adds a score offset $\delta_g$ and a value offset $\Delta v_g$ to every token in group $g$. The resulting attention output is
+
+```math
+o = \sum_{g=0}^{4} \operatorname{softmax}(L+\delta)_g
+    (\bar v_g + \Delta v_g).
+```
+
+The score offset cancels when normalizing inside a group. If a role’s total attention rises from 10% to 20%, two tokens that split its weight 3 to 1 still split it 3 to 1. The grouped calculation gives the same result as applying these offsets token by token, up to floating-point rounding. The [grouping test](tests/test_model.py) checks the score identity against full token attention.
+
+| Stage | Operation | Effect |
+|---|---|---|
+| Layer 11 | Reweight the cached groups and subtract the original attended value | The difference steers the adapter query without rerunning the layer |
+| Role interaction | Combine ordered pairs, triples and four-role products, then form a separate nonlinear residual | Produce three candidate predictions from shared parameters |
+| Layer 12 | Apply head-specific score offsets and value changes shared across heads, leaving the background offsets at zero | Change both how much CLS reads from a role and what that role contributes |
+| Classifier | Combine the frozen block output with a direct projection of the role messages | Retain a direct route from the interaction to the prediction |
+
+The synthetic four-role task uses a fixed role order and an explicit four-way product in the middle path. Its final decisions match the fixed-query control. Those scores therefore tell us about composition under the supplied alignment choices. They provide no evidence that learned query selection helped on that task.
+
+## Relation to earlier work
+
+| Research direction | Earlier work | What SHOA tests |
+|---|---|---|
+| Higher-order attention | [Clift et al. (2019)](https://arxiv.org/abs/1909.00668) combine value vectors through tensor products in a simplicial Transformer. | Can four marked roles steer an existing CLS attention row through group-level score and value changes? |
+| Frozen-model adaptation | [Li and Liang (2021)](https://aclanthology.org/2021.acl-long.353/) learn continuous prefixes for generation with frozen model parameters. | Can the roles in each example supply the intervention, with separate predictions for different interaction orders? |
+| Contrast sets | [Gardner et al. (2020)](https://aclanthology.org/2020.findings-emnlp.117/) evaluate changes in predictions under meaningful input perturbations. | Does a model get every one of the 16 controlled variants right, and does it still do so across training seeds? |
+
+These papers give architectural and evaluation context. The [experiment tables](results/README.md) compare the implementations in this repository.
 
 ## Input contract
 
@@ -39,11 +79,15 @@ def step(model, optimizer, weights, ids, segment, role, observations, labels, sa
     return loss.detach()
 ```
 
-The input order for a cached batch is CLS, four pooled roles, final log masses, final values, role features, observations, penultimate log masses and penultimate values. The two log-mass arrays have shape B × 12 × 5. The two value arrays have shape B × 12 × 5 × 64. For each group, the log mass is the log-sum-exp of the token scores and the value is the corresponding within-group softmax mean. This preserves the effect of a constant logit offset per group, up to numerical precision.
+The input order for a cached batch is CLS, four pooled roles, final log masses, final values, role features, observations, penultimate log masses and penultimate values. The two log-mass arrays have shape B × 12 × 5. The two value arrays have shape B × 12 × 5 × 64. Both layers use the [grouped calculation above](#how-a-role-changes-attention).
 
 ## Paths and selection
 
-The classifier computes low-order, base higher-order and residual higher-order logits. `model.outputs(x)` packs those logits, four utility scores, an evidence logit and the number of surviving candidates. Fit the mixing rule on development data only.
+The classifier produces low-order, base higher-order and residual higher-order logits. For each richer path, training distinguishes two events relative to the low-order prediction. A correction turns an error into a correct answer. A regression turns a correct answer into an error. Predicting these outcomes separately gives four utility scores.
+
+This distinction matters in the [six NLI panels](results/v1.15/components.csv). Across 242,748 decisions including repeats across seeds, the residual path gained 756 net correct answers over the base higher-order path. The selection policy gave back 729, leaving a net gain of 27. Both comparisons use shared weights.
+
+`model.outputs(x)` packs those logits, four utility scores, an evidence logit and the number of surviving candidates. Fit the mixing rule on development data only.
 
 ```python
 from shoa import policy
@@ -61,7 +105,6 @@ For binary F1 tasks, estimate the cut with `policy.cut` on fused development log
 ## Experimental conditions and limitations
 
 - The main run used six seeds, batch size 512, learning rate 0.002 and width 16. Ten task-specific training runs per seed and configuration gave 780 fits. The two exploratory width studies added 60 fits. MNLI and ANLI shared one training run per seed and configuration. Independent training of synthetic and language tasks limits conclusions about transfer between them.
-- The three outgoing tensors together use 384 bytes per example at width 16 in FP16. The two-stage comparison also uses a 64-byte intermediate. Operators share the same graph and can read common context tensors again. These byte counts describe named tensors only.
+- The three paths emit four role messages each. At width 16, their FP16 payload is 3 × 4 × 16 × 2 = 384 bytes per example. The two-stage comparison also uses a 64-byte intermediate. Operators share the same graph and can read common context tensors again. These byte counts describe named tensors only.
 - A role reversal can leave candidate scores tied. On the two cross panels the order was fixed and one candidate was retained. On the remaining panels both slots were retained. The tested configuration did not demonstrate input-adaptive savings.
 - A channelwise product of four inputs can be reassociated. The additional cross residual includes a repeated product and a learned nonlinear term. The observed results do not establish an irreducible advantage over two-stage computation.
-- On the six natural-language inference panels, the residual path added 756 correct decisions over the base higher-order path. The selection policy then lost 729 net correct decisions. The 242,748 recorded decisions include repeated seeds. These path comparisons use shared weights.
