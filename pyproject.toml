@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shoa-attention"
+version = "1.15.0"
+description = "Reference implementation of aligned higher-order interactions in Transformer attention"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.24", "torch>=2.1"]
+
+[tool.setuptools]
+packages = ["shoa"]
