@@ -109,6 +109,12 @@ The main experiment used width 16, batch size 512 and a learning rate of 0.002. 
 
 At width 16, the FP16 role messages occupy 384 bytes per example across all three paths (3 × 4 × 16 × 2). The two-stage control also passes a 64-byte intermediate. Both methods can reread shared context tensors, so these counts cover only the messages. Candidate selection retained one ordering on the synthetic four-role splits and both candidates on every other split. Reversing the roles can produce tied scores.
 
+## Numerical checks
+
+With `NoPacket`, the three paths send identical vectors to the classifier in the CPU test fixture. On PyTorch 2.15.0 with AVX2, applying the same 96-to-3 linear layer to nine copies of one vector produced a maximum difference of `5.96e-8` between the ninth row and the first eight. Repeating the call with the same layout reproduced the same values.
+
+The old test used only a relative tolerance. For a logit near 0.044, it allowed about `4.4e-9`, less than the observed difference of `2.98e-8`. The [regression tests](tests/test_model.py) keep the relative tolerance of `1e-7` and add an absolute allowance of eight FP32 machine epsilons (about `9.54e-7`) for the unit-scale logits in this fixture. This allowance applies only to comparisons across path positions. The model, training objective and evaluation metrics use their original arithmetic.
+
 ## Related work
 
 [Clift et al. (2019)](https://arxiv.org/abs/1909.00668) use tensor products of values in higher-order attention. [Li and Liang (2021)](https://aclanthology.org/2021.acl-long.353/) learn continuous prefixes for a frozen language model. SHOA conditions the update on four spans from the current input and applies it to the scores and values in the final CLS attention row.

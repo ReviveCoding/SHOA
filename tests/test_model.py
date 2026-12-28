@@ -77,10 +77,39 @@ class ModelTests(unittest.TestCase):
                 self.model.params(arm, "nli")
                 out = self.model.outputs(self.inputs)
                 self.assertTrue(torch.isfinite(out).all(), arm)
-                if arm == "NoPacket":
-                    paths, _ = policy.unpack(out.numpy(), 3)
-                    np.testing.assert_allclose(paths[:, 0], paths[:, 2])
-                    self.assertTrue((out[:, -2] == 0).all())
+
+    def test_no_packet_disables_role_updates(self):
+        self.model.params("NoPacket", "nli")
+        h, roles, logs, values, features, obs, early_logs, early_values = self.inputs
+        with torch.no_grad():
+            packet, evidence, _ = self.model.message(
+                features, roles, h, obs, early_logs, early_values
+            )
+            self.assertEqual(torch.count_nonzero(packet).item(), 0)
+            self.assertEqual(torch.count_nonzero(evidence).item(), 0)
+
+            # Hold the frozen CLS inputs fixed and change only the disabled inputs.
+            changed = (h, -roles, logs, values, -features, -obs, -early_logs, -early_values)
+            original = self.model(self.inputs)[0]
+            perturbed = self.model(changed)[0]
+            torch.testing.assert_close(perturbed, original, rtol=0, atol=0)
+
+    def test_no_packet_path_logits(self):
+        self.model.params("NoPacket", "nli")
+        # Three paths per example give the final linear layer 3, 6 or 9 rows.
+        for batch in (1, 2, 3):
+            with self.subTest(batch=batch), torch.no_grad():
+                out = self.model.outputs(tuple(t[:batch] for t in self.inputs))
+                self.assertEqual(out.dtype, torch.float32)
+                self.assertEqual(torch.count_nonzero(out[:, -2]).item(), 0)
+                paths, _ = policy.unpack(out.numpy(), 3)
+                for path in (1, 2):
+                    expected, actual = paths[:, 0], paths[:, path]
+                    np.testing.assert_array_equal(actual.argmax(1), expected.argmax(1))
+                    # Identical rows can round differently in a batched FP32 dot product.
+                    np.testing.assert_allclose(
+                        actual, expected, rtol=1e-7, atol=8 * np.finfo(np.float32).eps
+                    )
 
     def test_cross_query_and_candidate_count(self):
         with torch.no_grad():

@@ -54,6 +54,8 @@ python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
 
+The `NoPacket` tests require zero role messages and evidence. Changing the disabled inputs must leave the logits unchanged at each batch position. Across positions, the tests require identical predicted classes and allow for FP32 rounding in the [final linear layer](MODEL.md#numerical-checks).
+
 This example runs a backward pass with random weights.
 
 ```python
