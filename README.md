@@ -2,15 +2,86 @@
 
 SHOA is a PyTorch adapter for frozen RoBERTa-base. It models interactions among four marked spans and uses them to update the scores and values in the final CLS attention row. The three-class model has 167,445 trainable parameters, including the classifier.
 
-The adapter caches the [attention mass and mean value](MODEL.md#grouped-attention) of each span. A single offset per head can then shift attention between spans while preserving relative token weights within each span. The same classifier scores a pairwise path, a higher-order path and a third path with a learned residual.
-
 [Technical report design (PDF)](docs/SHOA_Technical_Report_Design.pdf) | [LaTeX source, figures and comparison tables (ZIP)](docs/SHOA_Design_Source_and_Comparisons.zip)
+
+[Architecture](#architecture) · [Language results](#natural-language-inference) · [Four-role benchmark](#four-role-benchmark) · [Reproduce the scores](#reproducing-the-scores) · [Installation](#installation)
+
+## Key results
+
+- SHOA ranked first by mean accuracy among 13 adapters on both [SNLI splits](#natural-language-inference). Its 56.79% test accuracy exceeded a frozen RoBERTa-base linear probe by 13.60 percentage points and XGBoost by 9.94.
+- In [exploratory ablations](#attention-ablations), retraining with attention updates raised accuracy by 12.57 points on MNLI mismatched and 15.04 on English XNLI. Both variants excluded the direct projection and auxiliary evidence.
+- On 9,216 new [four-role examples](#four-role-benchmark), SHOA scored 89.63% against 66.58% for the two-stage `TwoHop` control. It led 9 of 12 controls on both accuracy measures after correction for 96 tests.
+- Across [22 evaluation splits](#original-evaluation), SHOA finished within two points of the leader on 20. Its largest gap, 2.67 points, was the smallest among the 13 configurations.
+- We proved a [tight bound on message width](#minimum-message-width). For ten channels and a unit shift, choosing a different pair of roles reduces the minimum for exact score recovery from 19 real values to 10.
+
+## Architecture
+
+For sentence inference, RoBERTa encodes the sentence pair and four appended spans around candidate predicates. SHOA uses cached statistics from the penultimate block to correct the query. In the final block, a message from each span adjusts how much attention it receives and the value it contributes.
+
+```mermaid
+flowchart LR
+    R["Frozen RoBERTa-base"] --> Q["Query and four roles"]
+    Q --> P["Three interaction paths"]
+    P --> A["CLS score and value updates"]
+    P --> D["Direct projection"]
+    R -->|Cached attention| A
+    A --> C["Shared classifier"]
+    D --> C
+```
+
+The shared classifier scores each path separately. A [selection rule](shoa/policy.py) fitted on development data combines their logits. The direct projection gives each path a second route to the classifier. The attention ablation switches that route off.
+
+## Technical contributions
+
+- [Grouped attention](MODEL.md#grouped-attention). SHOA caches the log attention mass and weighted mean value of four spans and the background for each head. A shared score offset preserves relative token weights within a span. When tokens in each group also share a value offset, the grouped calculation exactly reproduces the token-level update in real arithmetic.
+- [Query-dependent interactions](MODEL.md#forward-pass). The first path uses a pairwise term. The second uses the query to weight two-, three- and four-way products. The third adds a nonlinear residual. At width 16, the three paths together send [384 bytes of FP16 role messages](MODEL.md#experimental-settings) per example.
+- [Error analysis](results/experiments/README.md#e4-path-selection). The loss tracks when higher-order paths correct or overturn a pairwise prediction. On six inference splits, the residual added 756 correct decisions before selection and the net gain fell to 27 after selection. Even with the correct label available to choose weights, no convex mixture of the three paths’ logits could fix 95,173 of the 107,013 remaining errors.
+
+[Adapter code](shoa/model.py) · [Training objective](MODEL.md#prediction-and-selection) · [Role-order experiment](results/experiments/README.md#e2-role-order) · [Related work](MODEL.md#related-work)
+
+## Natural language inference
+
+We trained the inference adapter on MNLI and ANLI. The table compares its six-run mean accuracy with a linear probe on frozen RoBERTa-base and XGBoost on observed features. Gains are percentage points (pp) calculated from unrounded scores.
+
+| Evaluation | Pairs | Linear probe | XGBoost | SHOA | vs. linear | vs. XGBoost |
+|---|---:|---:|---:|---:|---:|---:|
+| SNLI test | 9,761 | 43.19% | 46.85% | 56.79% | +13.60 | +9.94 |
+| SNLI validation holdout | 7,763 | 40.26% | 46.43% | 54.91% | +14.66 | +8.49 |
+| MNLI mismatched | 9,832 | 53.79% | 58.67% | 62.72% | +8.92 | +4.05 |
+| XNLI English | 4,996 | 53.70% | 55.48% | 64.18% | +10.48 | +8.69 |
+
+Each SHOA run beat both classifiers on all four splits. All eight differences passed Bonferroni correction for 36 comparisons. The tests condition on a single fit of each baseline. The classifiers differ in feature access and training cost.
+
+Across these splits, both classifiers missed 9,928 pairs. All six SHOA runs correctly classified the same 1,312 of them. On the filtered SNLI validation set, contradiction recall reached 52.07%, compared with 20.28% for the linear probe and 12.12% for XGBoost.
+
+Within the 13 adapters, SHOA led the runner-up, `PairMLP`, by 0.16 pp on SNLI test and 0.12 pp on the validation holdout. Neither lead was statistically significant. SHOA ranked second on MNLI mismatched and English XNLI.
+
+[All classifier comparisons](results/experiments/classifiers.csv) · [Shared errors](results/experiments/classifier_overlap.csv) · [Class recall](results/experiments/class_recall.csv) · [Adapter means](results/v1.15/means.csv)
+
+## Attention ablations
+
+We retrained all 16 combinations of four connections. To isolate the attention pathway, we switched query correction, score offsets and value updates on together (`T1110`) or off together (`T0000`). Both variants disabled the direct projection and auxiliary evidence.
+
+| Evaluation | Output | Updates off | Updates on | Gain | Adjusted p |
+|---|---|---:|---:|---:|---:|
+| WANLI, filtered | Accuracy before selection | 37.81% | 43.48% | +5.67 pp | 0.0177 |
+| MNLI mismatched | Final accuracy | 49.34% | 61.92% | +12.57 pp | 0.0438 |
+| XNLI English | Final accuracy | 48.46% | 63.49% | +15.04 pp | 0.0191 |
+| MuSiQue-Full support | Final positive-class F1 | 21.88 | 41.92 | +20.04 | 0.0381 |
+
+All six seeds improved on each row. The prespecified WANLI comparison used 4,830 filtered pairs and a four-test correction. The other three comparisons are exploratory and use a Bonferroni correction for 3,616 tests.
+
+On WANLI, entailment recall improved while neutral and contradiction recall fell. Direct projection alone reached 44.00% before selection. Its 0.52 pp lead over the attention variant was statistically inconclusive.
+
+[Experiment design](results/experiments/README.md#e1-attention-and-direct-projection) · [Scores by seed](results/experiments/scores.csv) · [All contrasts](results/experiments/contrasts.csv) · [WANLI confusion matrices](results/experiments/wanli_confusion.csv)
 
 ## Four-role benchmark
 
-Changing the sign of any one role flips the label. The [benchmark](benchmark/README.md) includes all 16 sign patterns for each context. If one role is hidden, each visible input occurs twice with opposite labels. A deterministic classifier then scores exactly 50%.
+Each synthetic context contains four random ten-dimensional vectors. The label is the sign of a weighted sum of aligned and shifted products. Changing the sign of any one vector flips the label. We hold the encoder input fixed and test [all 16 sign patterns](benchmark/README.md#task) for each context.
 
-We evaluated 13 models trained with six seeds each on 256 original contexts and 576 new ones. SHOA classified all 16 variants correctly in every run for 450 of the 576 new contexts. The table gives means across runs.
+Hiding one role makes each visible input occur twice with opposite labels, so accuracy is exactly 50%. More generally, no fixed threshold on a sum of functions that each see at most three signs can classify all 16 patterns correctly.
+
+We evaluated the same 78 checkpoints on 256 original contexts and 576 new ones. The last two columns give the mean fraction of contexts in which a run got all 16 answers right. The synthetic task uses a fixed role order and the four-way product directly.
 
 | Model | Original accuracy | New accuracy | Original all 16 | New all 16 |
 |---|---:|---:|---:|---:|
@@ -21,19 +92,43 @@ We evaluated 13 models trained with six seeds each on 256 original contexts and 
 | Factor13 | 65.25% | 70.20% | 57.88% | 63.37% |
 | TwoHop | 62.56% | 66.58% | 59.18% | 62.50% |
 
-On the new examples, SHOA had significantly higher accuracy than 9 of 12 controls after adjustment for 96 comparisons. Its lead over `TwoHop` was 23.05 percentage points. `ShiftProduct` scored 0.93 points higher than SHOA, a difference the test could not resolve. A separate [two-stage classifier](benchmark/README.md#two-stage-classifier) also solves the task by passing pair products between stages.
+`TwoHop` compresses a pair of roles before combining it with the remaining two. On new examples, SHOA led it by 23.05 pp in accuracy (simultaneous 95% interval 7.06 to 39.04) and 25.20 pp in complete-context accuracy.
 
-[New contexts and controls](results/experiments/README.md#four-role-replay) | [Scores by seed](results/experiments/four_role_scores.csv) | [Paired tests](results/experiments/four_role_contrasts.csv)
+`ShiftProduct` includes the target channel shift and scored 0.93 pp higher than SHOA, a difference the test could not resolve. `FixedQuery` made identical predictions to SHOA. A separate [two-stage classifier](benchmark/README.md#two-stage-classifier) also solves the task by passing pair products between stages.
 
-## Follow-up experiments
+[New contexts and controls](results/experiments/README.md#four-role-replay) · [Scores by seed](results/experiments/four_role_scores.csv) · [Paired tests](results/experiments/four_role_contrasts.csv)
 
-On 4,830 filtered WANLI pairs, retraining with attention updates raised accuracy from 37.81% to 43.48% before path selection (adjusted $p=0.0177$). Entailment recall improved while neutral and contradiction recall fell. The direct projection alone scored 44.00%.
+## Robustness and consistency
 
-The [language experiments](results/experiments/README.md) trace the effects of the attention update, role order and path selection. In a separate [two-stage experiment](benchmark/RELAY.md), we compared two small networks at several message widths. Applying the nonlinearity before multiplying the pair projections gained 1.93 points of accuracy on average across 2,916 settings but increased log loss.
+SHOA solved all 16 variants in every run for 450 of 576 new contexts, compared with 304 for `TwoHop`. This [count](benchmark/replay_masks.csv) requires 96 correct predictions per context. The significance tests above apply to the six-run means.
+
+| Inputs | Contexts | SHOA accuracy | SHOA, all six runs | TwoHop, all six runs |
+|---|---:|---:|---:|---:|
+| Original distribution | 192 | 91.58% | 161 | 86 |
+| Rescaled channels | 192 | 89.52% | 138 | 115 |
+| Noisy inputs, clean labels | 192 | 87.78% | 151 | 103 |
+| Pooled | 576 | 89.63% | 450 | 304 |
+
+On the original four-role splits A and B, the accuracy gains over `TwoHop` were 31.66 and 26.29 pp at [message width 8](results/v1.15/w8/comparisons.csv), and 32.09 and 27.00 pp at [width 32](results/v1.15/w32/comparisons.csv). These exploratory comparisons used a separate 24-test correction at each width.
+
+## Minimum message width
+
+A sender sees two roles. A receiver sees the other two and a single message from the sender. For the [exact four-role score](benchmark/RELAY.md#exact-score) with dimension $d$ and circular shift $k$, we derived a lower bound and constructed an encoder that attains it.
+
+| Sender | Minimum number of real values | At $d=10$, $k=1$ |
+|---|---:|---:|
+| Roles 1 and 2, or 1 and 4 | $2d-\gcd(d,k)$ | 19 |
+| Roles 1 and 3 | $d$ | 10 |
+
+The bound assumes continuously differentiable maps, nonzero coordinates on an open product domain and the [verified coefficient ranks](results/experiments/relay_ranks.csv). It applies to exact score recovery. Predicting only the sign is a separate learning problem.
+
+In [34,992 two-stage fits](benchmark/RELAY.md#results-on-new-contexts) at matched message widths, applying `tanh` before multiplication improved accuracy in 2,358 of 2,916 settings. The mean gain was 1.93 pp (95% bootstrap interval 1.81 to 2.06). Applying `tanh` after multiplication gave lower mean log loss, 0.621 versus 0.810.
 
 ## Original evaluation
 
-The main experiment used 13 configurations, 22 evaluation splits and six seeds. The table reports selected means on a 0 to 100 scale. `NoPacket` disables the query correction, role messages and auxiliary evidence signal together. Gains use unrounded scores. The last column lists the best of the 12 controls on each split.
+The main experiment compared 13 configurations on 22 splits with six seeds. The `NoPacket` control disables query correction, role messages and auxiliary evidence together. SHOA led it on 19 splits. Twelve gains passed Bonferroni correction for 840 comparisons, including all five new v1.15 splits.
+
+On RAMS, the model classified 2,023 supplied arguments into 65 roles. On MuSiQue-Full, it identified supporting evidence among 72,080 candidate paragraphs. The table shows selected six-run means on a 0 to 100 scale. The last column gives the highest mean among the 12 internal controls.
 
 | Evaluation | Metric | SHOA | NoPacket | Gain vs NoPacket | Highest control |
 |---|---|---:|---:|---:|---|
@@ -49,9 +144,7 @@ The main experiment used 13 configurations, 22 evaluation splits and six seeds. 
 | ContractNLI | Macro F1 | 60.35 | 49.46 | +10.89 | 60.87 FixedQuery |
 | SciREX candidate classification | Positive F1 | 60.69 | 63.37 | -2.67 | 63.37 NoPacket |
 
-SHOA outperformed `NoPacket` on 12 of 22 splits, including the five splits introduced in v1.15, after Bonferroni correction for 840 comparisons. The [gains on RAMS, MuSiQue support and MNLI mismatched](results/README.md#comparison-with-nopacket) held across all six seeds. SHOA scored 0.12 points above the best control on held-out SNLI. No split showed a statistically significant advantage over every control.
-
-The adapter configurations shared inputs, training schedules and tensor shapes. The experiments did not measure total training and inference FLOPs or memory traffic at the hardware level.
+The [gains on RAMS, MuSiQue support and MNLI mismatched](results/README.md#comparison-with-nopacket) held across all six seeds. Differences use unrounded scores.
 
 [Statistical methods](results/README.md) | [All 22 splits](results/v1.15/means.csv) | [Individual runs](results/v1.15/seed_scores.csv) | [Paired comparisons](results/v1.15/comparisons.csv)
 
@@ -65,7 +158,10 @@ python benchmark/four_way.py
 python benchmark/relay.py
 ```
 
-The [table checks](tools/verify_results.py) cover 34 result tables and 5,633 comparisons using the standard library. The two benchmarks use NumPy and run on CPU. The first regenerates labels and scores the saved predictions for all 832 four-role contexts. Add `--probe` to fit the two-stage classifier. The [relay benchmark](benchmark/RELAY.md) checks the message widths and recomputes the paired estimate and confidence interval. None of these commands downloads weights or examples.
+The [table checks](tools/verify_results.py) cover 34 result tables and 5,633 comparisons using the standard library. The two benchmarks run on CPU with NumPy. None of these commands downloads weights or examples.
+
+- `four_way.py` regenerates labels and scores the saved predictions for all 832 contexts. Add `--probe` to fit the two-stage classifier. In the [original checkpoint replay](results/experiments/README.md#four-role-replay), all 319,488 predictions matched the archive.
+- `relay.py` checks [54 message-width cases](benchmark/RELAY.md#reproduction) and recomputes the paired estimate and confidence interval.
 
 ## Installation
 
@@ -91,6 +187,16 @@ loss.backward()
 print(float(loss.detach()))
 ```
 
-To train on text, supply the [encoder weights, span features and two fixed projections](MODEL.md#inputs). The release includes aggregate language results. The original text, checkpoints and individual language predictions remain outside the repository.
+To train on text, supply the [encoder weights, span features and two fixed projections](MODEL.md#inputs).
 
-[Research history](VERSIONS.md) | [Release notes](CHANGELOG.md)
+## Scope and limitations
+
+The 12 internal controls share the adapter’s inputs, training schedules and tensor shapes. The 384-byte figure covers role messages only. We did not measure total training and inference FLOPs or memory traffic at the hardware level.
+
+No split established a statistically significant advantage over every internal control. On the [four additional language panels](results/experiments/README.md#other-classifiers), no accuracy difference between the original adapter and either separately fitted classifier survived correction.
+
+The release includes aggregate language results and the synthetic predictions. The original text, checkpoints and individual language predictions remain outside the repository.
+
+## Research history
+
+[v1.15.1](CHANGELOG.md) adds the attention, role-order, message-width and path-selection studies to the v1.15 adapter. The [revision history](VERSIONS.md) tracks earlier models and their scores on shared test inputs.
