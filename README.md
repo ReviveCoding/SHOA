@@ -4,6 +4,8 @@ SHOA is a PyTorch adapter for frozen RoBERTa-base. It models interactions among 
 
 The adapter caches the [attention mass and mean value](MODEL.md#grouped-attention) of each span. A single offset per head can then shift attention between spans while preserving relative token weights within each span. The same classifier scores a pairwise path, a higher-order path and a third path with a learned residual.
 
+[Technical report design (PDF)](docs/SHOA_Technical_Report_Design.pdf) | [LaTeX source, figures and comparison tables (ZIP)](docs/SHOA_Design_Source_and_Comparisons.zip)
+
 ## Four-role benchmark
 
 Changing the sign of any one role flips the label. The [benchmark](benchmark/README.md) includes all 16 sign patterns for each context. If one role is hidden, each visible input occurs twice with opposite labels. A deterministic classifier then scores exactly 50%.
