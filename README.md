@@ -1,18 +1,35 @@
 # SHOA
 
-SHOA is a PyTorch adapter for frozen RoBERTa-base. It uses interactions among four marked spans to modify the CLS attention scores and values in the final layer. The three-class model has 167,445 trainable parameters, including the classifier.
+SHOA is a PyTorch adapter for frozen RoBERTa-base. It models interactions among four marked spans and uses them to update the scores and values in the final CLS attention row. The three-class model has 167,445 trainable parameters, including the classifier.
 
-The [adapter](MODEL.md) pools attention over each span and the surrounding text. The same classifier scores three paths for each input. The first uses pairwise interactions, the second adds higher-order terms and the third includes a learned residual. The [per-path counts](results/v1.15/components.csv) show how often each change corrects an error or introduces one.
+The adapter caches the [attention mass and mean value](MODEL.md#grouped-attention) of each span. A single offset per head can then shift attention between spans while preserving relative token weights within each span. The same classifier scores a pairwise path, a higher-order path and a third path with a learned residual.
 
 ## Four-role benchmark
 
-Each context has 16 variants. Reversing the sign of any one role flips the label. A model with access to only three fixed roles can get at most eight variants right.
+Changing the sign of any one role flips the label. The [benchmark](benchmark/README.md) includes all 16 sign patterns for each context. If one role is hidden, each visible input occurs twice with opposite labels. A deterministic classifier then scores exactly 50%.
 
-SHOA averaged 92.14% accuracy over 4,096 held-out examples. It classified all 16 variants correctly in 90.30% of contexts across six training seeds. For 205 of the 256 distinct contexts, all six runs got every variant right.
+We evaluated 13 models trained with six seeds each on 256 original contexts and 576 new ones. SHOA classified all 16 variants correctly in every run for 450 of the 576 new contexts. The table gives means across runs.
 
-A simple product of corresponding channels scored 65.25%. Allowing one-channel shifts in either direction raised its accuracy by 27.47 percentage points to 92.71%, slightly above SHOA. The [benchmark](benchmark/README.md) includes both versions and a separate two-stage classifier.
+| Model | Original accuracy | New accuracy | Original all 16 | New all 16 |
+|---|---:|---:|---:|---:|
+| SHOA | 92.14% | 89.63% | 90.30% | 87.70% |
+| FixedQuery | 92.14% | 89.63% | 90.30% | 87.70% |
+| ShiftProduct | 92.71% | 90.55% | 90.36% | 88.43% |
+| Symmetric | 92.24% | 89.65% | 90.49% | 87.53% |
+| Factor13 | 65.25% | 70.20% | 57.88% | 63.37% |
+| TwoHop | 62.56% | 66.58% | 59.18% | 62.50% |
 
-## Results
+On the new examples, SHOA had significantly higher accuracy than 9 of 12 controls after adjustment for 96 comparisons. Its lead over `TwoHop` was 23.05 percentage points. `ShiftProduct` scored 0.93 points higher than SHOA, a difference the test could not resolve. A separate [two-stage classifier](benchmark/README.md#two-stage-classifier) also solves the task by passing pair products between stages.
+
+[New contexts and controls](results/experiments/README.md#four-role-replay) | [Scores by seed](results/experiments/four_role_scores.csv) | [Paired tests](results/experiments/four_role_contrasts.csv)
+
+## Follow-up experiments
+
+On 4,830 filtered WANLI pairs, retraining with attention updates raised accuracy from 37.81% to 43.48% before path selection (adjusted $p=0.0177$). Entailment recall improved while neutral and contradiction recall fell. The direct projection alone scored 44.00%.
+
+The [language experiments](results/experiments/README.md) trace the effects of the attention update, role order and path selection. In a separate [two-stage experiment](benchmark/RELAY.md), we compared two small networks at several message widths. Applying the nonlinearity before multiplying the pair projections gained 1.93 points of accuracy on average across 2,916 settings but increased log loss.
+
+## Original evaluation
 
 The main experiment used 13 configurations, 22 evaluation splits and six seeds. The table reports selected means on a 0 to 100 scale. `NoPacket` disables the query correction, role messages and auxiliary evidence signal together. Gains use unrounded scores. The last column lists the best of the 12 controls on each split.
 
@@ -30,9 +47,9 @@ The main experiment used 13 configurations, 22 evaluation splits and six seeds. 
 | ContractNLI | Macro F1 | 60.35 | 49.46 | +10.89 | 60.87 FixedQuery |
 | SciREX candidate classification | Positive F1 | 60.69 | 63.37 | -2.67 | 63.37 NoPacket |
 
-SHOA outperformed `NoPacket` on 12 of 22 splits, including all five new splits, after Bonferroni correction for 840 comparisons. The [gains on RAMS, MuSiQue support and MNLI mismatched](results/README.md#comparison-with-nopacket) held across all six seeds. SHOA scored 0.12 points above the best control on held-out SNLI. No split showed a statistically significant advantage over every control.
+SHOA outperformed `NoPacket` on 12 of 22 splits, including the five splits introduced in v1.15, after Bonferroni correction for 840 comparisons. The [gains on RAMS, MuSiQue support and MNLI mismatched](results/README.md#comparison-with-nopacket) held across all six seeds. SHOA scored 0.12 points above the best control on held-out SNLI. No split showed a statistically significant advantage over every control.
 
-The models shared inputs, training schedules and tensor shapes. The experiments did not measure total training and inference FLOPs or memory traffic at the hardware level.
+The adapter configurations shared inputs, training schedules and tensor shapes. The experiments did not measure total training and inference FLOPs or memory traffic at the hardware level.
 
 [Statistical methods](results/README.md) | [All 22 splits](results/v1.15/means.csv) | [Individual runs](results/v1.15/seed_scores.csv) | [Paired comparisons](results/v1.15/comparisons.csv)
 
@@ -43,9 +60,10 @@ Run these commands from the repository root with Python 3.9 or later.
 ```bash
 python tools/verify_results.py
 python benchmark/four_way.py
+python benchmark/relay.py
 ```
 
-The first command checks 1,717 comparisons from v1.13 through v1.15 using the standard library. The second uses NumPy to regenerate the synthetic labels and score the saved predictions. Both run on CPU without downloading weights or data. Add `--probe` to the second command to fit the two-stage classifier.
+The [table checks](tools/verify_results.py) cover 34 result tables and 5,633 comparisons using the standard library. The two benchmarks use NumPy and run on CPU. The first regenerates labels and scores the saved predictions for all 832 four-role contexts. Add `--probe` to fit the two-stage classifier. The [relay benchmark](benchmark/RELAY.md) checks the message widths and recomputes the paired estimate and confidence interval. None of these commands downloads weights or examples.
 
 ## Installation
 
@@ -71,6 +89,6 @@ loss.backward()
 print(float(loss.detach()))
 ```
 
-The repository includes aggregate scores for language tasks. Training requires external datasets, RoBERTa weights, span extraction rules and two fixed projections. [MODEL.md](MODEL.md#inputs) describes the inputs. The release excludes trained checkpoints and individual language predictions.
+To train on text, supply the [encoder weights, span features and two fixed projections](MODEL.md#inputs). The release includes aggregate language results. The original text, checkpoints and individual language predictions remain outside the repository.
 
 [Research history](VERSIONS.md) | [Release notes](CHANGELOG.md)

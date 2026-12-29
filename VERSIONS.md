@@ -1,6 +1,6 @@
 # Research history
 
-The code implements SHOA v1.15. The first public release is [v1.15.0](https://github.com/ReviveCoding/SHOA/releases/tag/v1.15.0). Earlier version numbers refer to experiments in the same research series.
+[v1.15.1](CHANGELOG.md) publishes the follow-up experiments on the v1.15 adapter. The model and training objective are unchanged from [v1.15.0](https://github.com/ReviveCoding/SHOA/releases/tag/v1.15.0). Earlier version numbers identify research revisions.
 
 | Revision | Experiment | Records |
 |---|---|---|

@@ -40,7 +40,7 @@ Use a RoBERTa-base state dictionary with or without the `roberta.` prefix. Keep 
 | Argument | Shape | Meaning |
 |---|---|---|
 | `ids` | B × T | Token IDs with start token 0 and pad token 1 |
-| `segment` | B × T | Background 0 and four nonempty role groups 1–4 |
+| `segment` | B × T | Background 0 and four nonempty role groups 1 through 4 |
 | `role` | B × 4 × 16 | Per-role features including a four-way position indicator |
 | `observations` | B × 4 × 16 | Observable overlap, order and polarity cues |
 | `prior` | 16 × 8 | Fixed projection of each role's features |
@@ -86,7 +86,7 @@ def step(model, optimizer, weights, ids, segment, role, observations, labels, sa
 
 For each higher-order path, the training loss distinguishes corrections from regressions relative to the pairwise prediction. A correction changes a wrong answer to a right one. A regression does the reverse. The loss gives positive targets triple weight. The four output scores are uncalibrated.
 
-Across the [six NLI splits](results/v1.15/components.csv), the residual increased the number of correct predictions from 135,708 to 136,464. After selection, 135,735 predictions were correct. Selection reduced the net gain from 756 to 27. The 242,748 predictions include repeated examples across seeds.
+Across the [six NLI splits](results/v1.15/components.csv), the residual increased the number of correct predictions from 135,708 to 136,464. After selection, 135,735 predictions were correct. Selection reduced the net gain from 756 to 27. The 242,748 predictions include repeated examples across seeds. The [selection experiment](results/experiments/README.md#e4-path-selection) traces these changes and compares 13 rules on the same logits.
 
 `model.outputs(x)` returns the logits from all three paths, the four scores, an evidence logit and the number of retained candidates. Fit the [selection rule](shoa/policy.py) on development data only.
 
@@ -107,7 +107,7 @@ For binary F1 tasks, call `policy.cut` on the combined development logits and pa
 
 The main experiment used width 16, batch size 512 and a learning rate of 0.002. Ten training runs for each of 13 configurations and six seeds yielded 780 fits. The width 8 and 32 experiments added 60 fits. MNLI and ANLI shared one fit per configuration and seed. The synthetic and language tasks used separately trained models.
 
-At width 16, the FP16 role messages occupy 384 bytes per example across all three paths (3 × 4 × 16 × 2). The two-stage control also passes a 64-byte intermediate. Both methods can reread shared context tensors, so these counts cover only the messages. Candidate selection retained one ordering on the synthetic four-role splits and both candidates on every other split. Reversing the roles can produce tied scores.
+At width 16, the FP16 role messages occupy 384 bytes per example across all three paths (3 × 4 × 16 × 2). The two-stage control also passes a 64-byte intermediate. Both methods can reread shared context tensors, so these counts cover only the messages. Candidate selection retained one ordering on the synthetic four-role splits and both candidates on every other split. The [role-order experiment](results/experiments/README.md#e2-role-order) measures how often the two orders tie and what happens when the ranking function can distinguish them.
 
 ## Numerical checks
 

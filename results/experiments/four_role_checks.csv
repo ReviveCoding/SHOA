@@ -1,0 +1,5 @@
+panel,hidden_D_accuracy,hidden_D_pair_violations,no_packet_accuracy,no_packet_nonconstant_seeds,fixed_query_disagreements,shifted_context_label_accuracy
+iid,0.5,0,0.5,0,0,0.4889322916666667
+ood,0.5,0,0.5,0,0,0.5304904513888888
+noise,0.5,0,0.5,0,0,0.4955512152777778
+pooled,0.5,0,0.5,0,0,0.5049913194444444

@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import math
+from itertools import product
 from pathlib import Path
 from statistics import mean, stdev
 
@@ -57,7 +58,7 @@ def p_two_sided_t5(t):
 def verify_files():
     hashes = (ROOT / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
     files = {f.relative_to(ROOT).as_posix() for f in ROOT.rglob("*.csv")}
-    check(len(files) == len(hashes) == 14, "Expected 14 result tables")
+    check(len(files) == len(hashes) == 14 + len(STUDIES), "Unexpected result table count")
     for line in hashes:
         expected, name = line.split("  ", 1)
         check(name in files, f"Unexpected or duplicate filename {name}")
@@ -171,7 +172,202 @@ def verify_grid(name, panel_count, arm_count, family):
         summarize(folder, scores, tests, panels, arms, seeds)
 
 
+STUDIES = {
+    "scores": 12120, "contrasts": 3616, "diagnostics": 5624, "wanli_confusion": 144,
+    "ranking": 2, "classifiers": 36, "class_recall": 96, "classifier_overlap": 18,
+    "four_role_scores": 312, "four_role_contrasts": 96, "four_role_checks": 4,
+    "relay_cells": 2916, "relay_contexts": 10368, "relay_ranks": 54,
+    "relay_factors": 29, "relay_confidence": 20, "paths": 42, "selection_bounds": 1,
+    "policy_scores": 546, "policy_contrasts": 168,
+}
+SEEDS = ("15013", "15031", "15053", "15073", "15091", "15107")
+
+
+def study(name):
+    rows = read(ROOT / "experiments", name)
+    check(len(rows) == STUDIES[name], f"Unexpected row count in {name}")
+    return rows
+
+
+def verify_interval(r, family):
+    gain = float(r["delta_pp"])
+    if "se_pp" in r:
+        low, high, se = (float(r[k]) for k in ("lower_pp", "upper_pp", "se_pp"))
+        check(int(r["multiplicity"]) == family, "Contrast family")
+    else:
+        low, high, se = (float(r[k]) for k in ("low_pp", "high_pp", "paired_se_pp"))
+        check(int(r["family"]) == family, "Contrast family")
+    near((low + high) / 2, gain)
+    near(min(1., family * float(r["p"])), r["p_adjusted"])
+    if se > 1e-9:
+        near(p_two_sided_t5(gain / se), r["p"])
+        near(p_two_sided_t5((high - low) / (2 * se)), .05 / family)
+    else:
+        near(r["p"], 1)
+
+
+def factorial(label):
+    name, factors = label.split("_effect_")
+    keys = ("rank", "orientation") if name == "E" else tuple("QSVD")
+    axes = [keys.index(key) for key in factors.split("_")]
+    for bits in product("01", repeat=len(keys)):
+        sign = (-1) ** sum(bits[i] == "0" for i in axes)
+        yield name + "".join(bits), sign / 2 ** (len(keys) - len(axes))
+
+
+def verify_interventions():
+    scores = {}
+    for r in study("scores"):
+        key = r["panel"], r["endpoint"], r["arm"], r["seed"]
+        check(key not in scores and r["seed"] in SEEDS, f"Unexpected run {key}")
+        near(int(r["correct"]) / int(r["n"]), r["accuracy"])
+        if r["metric"] == "accuracy":
+            near(r["score"], r["accuracy"])
+        scores[key] = r
+    tests = study("contrasts")
+    check(sum(r["primary"] == "True" for r in tests) == 4, "Primary set")
+    check(sum(r["right"].startswith("B_") for r in tests) == 288, "Transfer set")
+    for r in tests:
+        key = r["panel"], r["endpoint"]
+
+        def runs(arm):
+            return [scores[key + (arm, seed)] for seed in SEEDS]
+
+        def average(arm):
+            return mean(float(t["score"]) for t in runs(arm))
+
+        if r["left"]:
+            for side in ("left", "right"):
+                near(average(r[side]), r[side + "_score"])
+            gain = float(r["left_score"]) - float(r["right_score"])
+            net = sum(int(a["correct"]) - int(b["correct"])
+                      for a, b in zip(runs(r["left"]), runs(r["right"])))
+            check(net == int(r["corrected"]) - int(r["damaged"]), "Intervention counts")
+        else:
+            gain = sum(weight * average(arm) for arm, weight in factorial(r["contrast"]))
+        near(100 * gain, r["delta_pp"])
+        verify_interval(r, 4 if r["primary"] == "True" else len(tests))
+
+    matrices = {}
+    labels = ("entailment", "neutral", "contradiction")
+    for r in study("wanli_confusion"):
+        key = "fresh_test", r["endpoint"], r["arm"], r["seed"]
+        matrices.setdefault(key, {})[r["label"]] = r
+    check(len(matrices) == 48, "WANLI matrix count")
+    for key, matrix in matrices.items():
+        check(sum(int(matrix[i][j]) for i in labels for j in labels) == 4830, "WANLI total")
+        check(sum(int(matrix[i][i]) for i in labels) == int(scores[key]["correct"]),
+              "WANLI diagonal")
+    for r in study("diagnostics"):
+        near(int(r["joint_correct"]) / (6 * int(r["n"])), r["accuracy"])
+    for r in study("ranking"):
+        check(int(r["exact"]) <= int(r["near_tie"]) <= int(r["n"]), "Ranking ties")
+    print("E1 and E2: 3,616 contrasts, 48 confusion matrices and 5,624 subgroup scores")
+
+
+def verify_controls():
+    for r in study("classifiers"):
+        verify_interval(r, 36)
+        near(100 * (float(r["shoa"]) - float(r["other"])), r["delta_pp"])
+        near(100 * (int(r["fixes"]) - int(r["harms"])) / int(r["rows_including_seeds"]),
+             r["delta_pp"])
+    for r in study("class_recall"):
+        near(100 * (float(r["shoa_recall"]) - float(r["reference_recall"])), r["delta_pp"])
+    for r in study("classifier_overlap"):
+        check(int(r["n"]) * 6 == int(r["repeated_decisions"]), "Classifier totals")
+
+    rows = study("four_role_scores")
+    scores = {(r["panel"], r["model"], r["seed"]): r for r in rows}
+    check(len(scores) == len(rows), "Duplicate four-role run")
+    for (split, model, seed), r in scores.items():
+        if split == "pooled":
+            for metric in ("accuracy", "all16"):
+                near(mean(float(scores[p, model, seed][metric]) for p in ("iid", "ood", "noise")),
+                     r[metric])
+    tests = sorted(study("four_role_contrasts"), key=lambda t: float(t["p"]))
+    holm = 0.
+    for i, r in enumerate(tests):
+        verify_interval(r, 96)
+        holm = min(1., max(holm, (96 - i) * float(r["p"])))
+        near(holm, r["p_holm"])
+        p, m = r["panel"], r["metric"]
+        diff = [float(scores[p, "SHOA", s][m]) - float(scores[p, r["control"], s][m])
+                for s in SEEDS]
+        near(100 * mean(diff), r["delta_pp"])
+    for r in study("four_role_checks"):
+        near(r["hidden_D_accuracy"], .5)
+        near(r["no_packet_accuracy"], .5)
+        check(int(r["fixed_query_disagreements"]) == 0, "Fixed-query replay")
+    print("Controls: 36 classifier comparisons and 96 four-role comparisons")
+
+
+def verify_relays():
+    ranks = {(r["d"], r["k"], r["partition"]): int(r["min_width"])
+             for r in study("relay_ranks")}
+    cells = study("relay_cells")
+    keys = set()
+    for r in cells:
+        key = tuple(r[k] for k in ("d", "k", "partition", "alignment",
+                                    "precision", "training", "offset"))
+        check(key not in keys, "Duplicate relay setting")
+        keys.add(key)
+        width = int(r["width"])
+        check(width == ranks[key[:3]] + int(r["offset"]), "Message width")
+        size = {"int8": width + 2, "fp16": 2 * width, "fp32": 4 * width}
+        check(int(r["packet_bytes"]) == size[r["precision"]], "Packet size")
+        check(int(r["fits"]) == 12 and int(r["decisions_with_reuse"]) == 3456, "Relay totals")
+        near(float(r["early_pct"]) - float(r["late_pct"]), r["delta_pp"])
+        near(float(r["early_nll"]) - float(r["late_nll"]), r["nll_delta"])
+        net = int(r["fixes"]) - int(r["harms"])
+        halves = int(r["half_gains"]) - int(r["half_losses"])
+        near(100 * (net + halves / 2) / 3456, r["delta_pp"])
+    gain = mean(float(r["delta_pp"]) for r in cells)
+    ticks = [int(r["seed_" + s]) for r in study("relay_contexts") for s in SEEDS]
+    near(100 * mean(ticks) / 324, gain)
+    for r in study("relay_confidence"):
+        if r["stratum"] == "overall":
+            near(mean(float(c[r["network"] + "_pct"]) for c in cells), 100 * float(r["accuracy"]))
+            near(mean(float(c[r["network"] + "_nll"]) for c in cells), r["nll"])
+    for r in study("relay_factors"):
+        near(float(r["early_pct"]) - float(r["late_pct"]), r["delta_pp"])
+    print(f"E3: 2,916 settings and 34,992 fits, early minus late {gain:+.4f} pp")
+
+
+def verify_selection():
+    scores = {}
+    paths = study("paths")
+    for r in study("policy_scores"):
+        key = r["panel"], r["method"], r["seed"]
+        check(key not in scores, "Duplicate policy run")
+        scores[key] = int(r["correct"])
+        near(scores[key] / int(r["n"]), r["accuracy"])
+    for r in paths:
+        for method in ("L", "H0", "H", "original"):
+            check(scores[r["panel"], method, r["seed"]] == int(r[method]), "Path score")
+        check(int(r["H"]) - int(r["H0"]) ==
+              int(r["interaction_fix"]) - int(r["interaction_harm"]), "Residual counts")
+        check(int(r["original"]) - int(r["H"]) ==
+              int(r["selector_fix"]) - int(r["selector_harm"]), "Selection counts")
+    for r in study("policy_contrasts"):
+        verify_interval(r, 2 if r["primary"] == "True" else 168)
+        p = r["panel"]
+        net = sum(scores[p, r["method"], s] - scores[p, r["reference"], s] for s in SEEDS)
+        check(net == int(r["fixes"]) - int(r["harms"]), "Policy counts")
+        near(100 * net / int(r["rows_including_seeds"]), r["delta_pp"])
+    bound = {k: int(v) for k, v in study("selection_bounds")[0].items()}
+    for field, label in (("n", "n"), ("H", "H"), ("original", "final"), ("hard_oracle", "hard")):
+        check(sum(int(r[field]) for r in paths if r["panel"] in NLI) == bound[label], label)
+    check(bound["hull"] == bound["n"] - bound["outside"] ==
+          bound["final"] + bound["inside_but_missed"] ==
+          bound["hard"] + bound["only_by_mixing"], "Selection bound")
+    print("E4: 13 rules, 168 comparisons and the historical selection bound")
+
+
 if __name__ == "__main__":
     verify_files()
     for grid, dims in GRIDS.items():
         verify_grid(grid, *dims)
+    verify_interventions()
+    verify_controls()
+    verify_relays()
+    verify_selection()

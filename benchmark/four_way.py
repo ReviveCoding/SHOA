@@ -100,6 +100,63 @@ def replay():
     print(f"All 16 predictions correct across all six SHOA runs: {robust}/256 contexts")
 
 
+def replay_additional():
+    """Rebuild the labels for all three panels and verify the context-level tests."""
+    if __package__:
+        from .relay import examples, TRAIN
+    else:
+        from relay import examples, TRAIN
+
+    panel_names = ("iid", "ood", "noise")
+    _, y = examples(10, 1, noisy=False, test_seed=26982511)
+    parity = np.prod(list(product([-1, 1], repeat=4)), axis=1)
+    labels = y[TRAIN:].reshape(3, 192, 1) * parity > 0
+    saved = {}
+    for r in rows(HERE / "replay_masks.csv"):
+        key = r["arm"], r["panel"], int(r["seed"])
+        require(key not in saved, "Duplicate replay masks")
+        packed = np.frombuffer(bytes.fromhex(r["prediction_masks"]), dtype=np.uint8)
+        saved[key] = np.unpackbits(packed, bitorder="little").reshape(192, 16)
+    require(len(saved) == 252, "Expected 14 sets of masks per panel and seed")
+    predictions = {arm: np.array([[saved[arm, p, s] for p in panel_names] for s in SEEDS])
+                   for arm in sorted({k[0] for k in saved})}
+    hidden = predictions.pop("HiddenD")
+    require(np.array_equal(hidden[..., ::2], hidden[..., 1::2]), "Hidden role changed a label")
+    require(np.array_equal(predictions["SHOA"], predictions["FixedQuery"]), "Query mismatch")
+
+    folder = HERE.parent / "results" / "experiments"
+    panels = {name: slice(i, i + 1) for i, name in enumerate(panel_names)}
+    panels["pooled"] = slice(None)
+    scores = {}
+    for panel, ix in panels.items():
+        for arm, pred in predictions.items():
+            ok = pred[:, ix].reshape(6, -1, 16) == labels[ix].reshape(-1, 16)
+            scores[panel, arm, "accuracy"] = ok.mean(axis=2)
+            scores[panel, arm, "all16"] = ok.all(axis=2).astype(float)
+
+    for r in rows(folder / "four_role_scores.csv"):
+        for metric in ("accuracy", "all16"):
+            run = scores[r["panel"], r["model"], metric][SEEDS.index(int(r["seed"]))]
+            require(abs(run.mean() - float(r[metric])) < 1e-12, "Replay score mismatch")
+    wins = 0
+    for r in rows(folder / "four_role_contrasts.csv"):
+        panel, other, metric = r["panel"], r["control"], r["metric"]
+        diff = scores[panel, "SHOA", metric] - scores[panel, other, metric]
+        # With equal-sized clusters the jackknife reduces to variance of the mean.
+        seed_var = diff.mean(1).var(ddof=1) / len(SEEDS)
+        context_var = diff.mean(0).var(ddof=1) / diff.shape[1]
+        se = 100 * np.sqrt(seed_var + context_var)
+        require(abs(se - float(r["paired_se_pp"])) < 1e-10, "Replay standard error")
+        require((diff > 0).sum() == int(r["winning_seed_contexts"]), "Context wins")
+        require((diff < 0).sum() == int(r["losing_seed_contexts"]), "Context losses")
+        if panel == "pooled" and metric == "accuracy":
+            wins += float(r["low_pp"]) > 0
+    robust = int(scores["pooled", "SHOA", "all16"].all(axis=0).sum())
+    require(wins == 9 and robust == 450, "Pooled replay totals")
+    print(f"New contexts: all six runs correct on {robust}/576, higher accuracy than "
+          f"{wins}/12 controls after adjustment")
+
+
 def features(split):
     x, y, _ = generate(split)
     a, b, c, d = x[:, :, :10].transpose(1, 0, 2)
@@ -134,3 +191,4 @@ if __name__ == "__main__":
     if cli.parse_args().probe:
         probe()
     replay()
+    replay_additional()

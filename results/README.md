@@ -1,6 +1,8 @@
 # Evaluation results
 
-Run `python tools/verify_results.py` from the repository root with Python 3.9 or later. The script uses the standard library to check the 14 CSV files listed in [SHA256SUMS](SHA256SUMS). It verifies file hashes after normalizing line endings, checks the paired counts and recalculates differences, confidence limits and p-values. For v1.15 it also recomputes means and standard deviations from the individual runs.
+The [follow-up studies](experiments/README.md) cover attention, role order, two-stage computation and path selection. The tables below describe the original experiments.
+
+Run `python tools/verify_results.py` from the repository root with Python 3.9 or later. The script checks the [hashes](SHA256SUMS) of all 34 tables after normalizing line endings. For the 14 original tables it verifies paired counts, differences, confidence limits and p-values, including the means and standard deviations of the v1.15 runs.
 
 Each row below is a separate family for multiple testing. The main v1.15 experiment used width 16. The exploratory runs at widths 8 and 32 covered only the two synthetic four-role splits.
 

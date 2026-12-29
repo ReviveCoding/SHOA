@@ -6,7 +6,9 @@ From the repository root, run the scoring script with Python and NumPy.
 python benchmark/four_way.py
 ```
 
-The script regenerates the labels, decodes the [saved predictions](predictions.csv) and checks accuracy and exact-context accuracy against the [run log](../results/v1.15/seed_scores.csv). It covers 156 runs across two splits, 13 configurations and six seeds. It requires no model weights.
+The script regenerates the labels, decodes the [original predictions](predictions.csv) and checks the scores against the [run log](../results/v1.15/seed_scores.csv). It also scores the [new predictions](replay_masks.csv) and recomputes standard errors for 96 comparisons. It requires no model weights.
+
+The [checkpoint replay](../results/experiments/README.md#four-role-replay) tests the same 78 models on 576 additional contexts. The separate [relay experiment](RELAY.md) varies how much information passes between stages and where the network applies its nonlinearity.
 
 ## Task
 
@@ -55,3 +57,5 @@ Each row of `predictions.csv` identifies one split, configuration and seed. The 
 Each mask contains one prediction per bit. The bit index encodes the signs of the four first-channel values, with role one in the least significant position. A set bit represents class 1. The script checks the ordering and label parity before scoring.
 
 `fourth_order_energy` sums the squared fourth-order Walsh coefficients of the decision margins across contexts. `total_energy` sums the within-context population variances. Their ratio is undefined when the denominator is zero. Recomputing these columns requires the original margins.
+
+The three new panels in `replay_masks.csv` each contain 192 contexts in generator order. Bit positions follow the lexicographic order of the four sign multipliers, starting at $(-1,-1,-1,-1)$ with the fourth sign varying fastest. The first prediction occupies the low bit of the first byte. `HiddenD` records what the SHOA checkpoint predicted when the fourth role's varying features were zeroed. Its role identifier remained in place.

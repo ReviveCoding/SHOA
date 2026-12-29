@@ -1,4 +1,15 @@
-# SHOA v1.15.0
+# Release history
+
+## v1.15.1
+
+The [follow-up experiments](results/experiments/README.md) cover 576 new four-role contexts and four additional language panels. The release adds the full [relay comparison](benchmark/RELAY.md), with 34,992 fits across 2,916 paired settings. The adapter and original score tables are unchanged.
+
+- `benchmark/four_way.py` now scores the original and additional contexts and checks the paired standard errors.
+- `benchmark/relay.py` reproduces the rank and uncertainty calculations. Use `--fit 1136` to train the two networks at dimension 10 and width 19.
+- `tools/verify_results.py` checks 34 tables and 5,633 comparisons.
+- The [FP32 regression test](MODEL.md#numerical-checks) accounts for rounding across batch positions while retaining the exact check for changes to disabled inputs.
+
+## v1.15.0
 
 The first public release includes the PyTorch adapter for frozen RoBERTa-base, the selection rule, CPU tests and results from research revisions v1.13 through v1.15.
 
@@ -6,7 +17,7 @@ The four-role benchmark contains 256 held-out contexts with 16 variants each. SH
 
 On RAMS role classification, SHOA gained 20.22 macro F1 points over the model with the relation pathway disabled. The corresponding gain on MNLI mismatched was 13.37 accuracy points. Both differences passed the adjusted paired test. No evaluation split showed a significant advantage over all 12 controls.
 
-## Checking the results
+### Checking the original results
 
 ```bash
 python tools/verify_results.py
