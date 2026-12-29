@@ -2,7 +2,7 @@
 
 SHOA is a PyTorch adapter for frozen RoBERTa-base. It models interactions among four marked spans and uses them to update the scores and values in the final CLS attention row. The three-class model has 167,445 trainable parameters, including the classifier.
 
-[Technical report design (PDF)](docs/SHOA_Technical_Report_Design.pdf) | [LaTeX source, figures and comparison tables (ZIP)](docs/SHOA_Design_Source_and_Comparisons.zip)
+[Trained adapters and inference](CHECKPOINTS.md) | [Technical report design (PDF)](docs/SHOA_Technical_Report_Design.pdf) | [LaTeX source, figures and comparison tables (ZIP)](docs/SHOA_Design_Source_and_Comparisons.zip)
 
 [Architecture](#architecture) · [Language results](#natural-language-inference) · [Four-role benchmark](#four-role-benchmark) · [Reproduce the scores](#reproducing-the-scores) · [Installation](#installation)
 
@@ -170,6 +170,8 @@ python -m pip install -e .
 python -m unittest discover -s tests -v
 ```
 
+To run a trained model, follow the [checkpoint guide](CHECKPOINTS.md). The SHOA download contains 60 fits across ten tasks. A separate download holds the 720 matched controls. Both use the same frozen RoBERTa-base files.
+
 The `NoPacket` tests require zero role messages and evidence. Changing the disabled inputs must leave the logits unchanged at each batch position. Across positions, the tests require identical predicted classes and allow for FP32 rounding in the [final linear layer](MODEL.md#numerical-checks).
 
 This example runs a backward pass with random weights.
@@ -187,7 +189,7 @@ loss.backward()
 print(float(loss.detach()))
 ```
 
-To train on text, supply the [encoder weights, span features and two fixed projections](MODEL.md#inputs).
+For text inputs, [build the span features](shoa/features.py) with the original tokenizer. The [loader](shoa/checkpoint.py) restores both fixed projections, the fitted decision rule and the classification threshold.
 
 ## Scope and limitations
 
@@ -195,8 +197,8 @@ The 12 internal controls share the adapter’s inputs, training schedules and te
 
 No split established a statistically significant advantage over every internal control. On the [four additional language panels](results/experiments/README.md#other-classifiers), no accuracy difference between the original adapter and either separately fitted classifier survived correction.
 
-The release includes aggregate language results and the synthetic predictions. The original text, checkpoints and individual language predictions remain outside the repository.
+The repository contains aggregate language results and synthetic predictions. The [release archives](CHECKPOINTS.md#downloads) contain the trained adapters. Download [RoBERTa and the original datasets](SOURCES.md) separately. We do not distribute individual language predictions.
 
 ## Research history
 
-[v1.15.1](CHANGELOG.md) adds the attention, role-order, message-width and path-selection studies to the v1.15 adapter. The [revision history](VERSIONS.md) tracks earlier models and their scores on shared test inputs.
+[v1.15.2](CHANGELOG.md) publishes the original width-16 fits. [v1.15.1](CHANGELOG.md#v1151) adds the attention, role-order, message-width and path-selection studies to the v1.15 adapter. The [revision history](VERSIONS.md) tracks earlier models and their scores on shared test inputs.

@@ -10,3 +10,4 @@ dist/
 *.pt
 *.pth
 .env
+SHOA-v1.15.2-*.zip

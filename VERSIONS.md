@@ -1,6 +1,6 @@
 # Research history
 
-[v1.15.1](CHANGELOG.md) publishes the follow-up experiments on the v1.15 adapter. The model and training objective are unchanged from [v1.15.0](https://github.com/ReviveCoding/SHOA/releases/tag/v1.15.0). Earlier version numbers identify research revisions.
+[v1.15.2](CHECKPOINTS.md) makes the width-16 checkpoints available for inference. [v1.15.1](CHANGELOG.md#v1151) publishes the follow-up experiments on the v1.15 adapter. The model and training objective are unchanged from [v1.15.0](https://github.com/ReviveCoding/SHOA/releases/tag/v1.15.0). Earlier version numbers identify research revisions.
 
 | Revision | Experiment | Records |
 |---|---|---|

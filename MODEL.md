@@ -48,7 +48,7 @@ Use a RoBERTa-base state dictionary with or without the `roberta.` prefix. Keep 
 
 For the language experiments, we appended four spans of up to eight subword tokens each to the text pair. The total sequence length was 112. Group 0 contained the original pair and separators. Natural language inference (NLI) used windows around candidate predicates. For synthetic events, the grammar determined how to extract and normalize spans.
 
-The feature extraction rules and the original `prior` and `old` matrices are external inputs. Training with replacement features or projections changes the experiment.
+[Feature extraction](shoa/features.py) reproduces the v1.15 token layout and span descriptors. The [checkpoint loader](CHECKPOINTS.md) restores the original `prior` and `old` matrices. Training with replacement features or projections changes the experiment.
 
 ## Training
 
@@ -88,7 +88,7 @@ For each higher-order path, the training loss distinguishes corrections from reg
 
 Across the [six NLI splits](results/v1.15/components.csv), the residual increased the number of correct predictions from 135,708 to 136,464. After selection, 135,735 predictions were correct. Selection reduced the net gain from 756 to 27. The 242,748 predictions include repeated examples across seeds. The [selection experiment](results/experiments/README.md#e4-path-selection) traces these changes and compares 13 rules on the same logits.
 
-`model.outputs(x)` returns the logits from all three paths, the four scores, an evidence logit and the number of retained candidates. Fit the [selection rule](shoa/policy.py) on development data only.
+`model.outputs(x)` returns the logits from all three paths, the four scores, an evidence logit and the number of retained candidates. For a new fit, estimate the [selection rule](shoa/policy.py) on development data only. For a released checkpoint, `fit.predict(inputs)` applies its saved rule and threshold.
 
 ```python
 from shoa import policy

@@ -1,5 +1,13 @@
 # Release history
 
+## v1.15.2
+
+The [trained adapters](CHECKPOINTS.md) cover all 780 width-16 fits from v1.15. Each archive contains the original NPZ files and a SHA-256 index. The model, objective and published scores are unchanged.
+
+- [Run sentence inference](shoa/predict.py) with SHOA or any of the 12 matched controls.
+- [Rebuild the four span groups](shoa/features.py) and load the stored projections, decision rule and threshold.
+- [Replay a checkpoint](benchmark/checkpoint_replay.py) and compare each class decision with the archived four-role predictions.
+
 ## v1.15.1
 
 The [follow-up experiments](results/experiments/README.md) cover 576 new four-role contexts and four additional language panels. The release adds the full [relay comparison](benchmark/RELAY.md), with 34,992 fits across 2,916 paired settings. The adapter and original score tables are unchanged.
